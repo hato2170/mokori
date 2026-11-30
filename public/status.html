@@ -232,11 +232,13 @@
     { id: "d1", x: 248, y: 432, w: 100, h: 44, label: "Cloudflare D1", sub: "AI usage", link: null }
   ];
 
+  // 縦に並んだノード同士だけを結ぶ（線が交差しないように）
   const LINKS = [
-    ["client", "mokori"], ["client", "myyajuu"], ["sw", "usa"], ["sw", "filterexit"],
-    ["mokori", "api"], ["worker", "api"],
-    ["api", "auth"], ["api", "fs"], ["worker", "d1"],
-    ["myyajuu", "quizp"], ["usa", "quizr"], ["filterexit", "kita"]
+    ["client", "mokori"], ["sw", "myyajuu"],
+    ["myyajuu", "usa"],
+    ["filterexit", "quizr"], ["filterexit", "quizp"], ["usa", "kita"],
+    ["mokori", "api"], ["api", "worker"],
+    ["api", "auth"], ["api", "fs"], ["worker", "d1"]
   ];
 
   function svgEl(tag, attrs) {
@@ -265,7 +267,7 @@
       svg.appendChild(t);
     });
 
-    // 接続線（ノードより先に描く）
+    // 接続線（ノードより先に描く。縦線＋必要なときだけ折れ線）
     LINKS.forEach(([a, b]) => {
       const na = NODES.find((n) => n.id === a);
       const nb = NODES.find((n) => n.id === b);
@@ -274,11 +276,14 @@
       const cb = nodeCenter(nb);
       const y1 = na.y + na.h;
       const y2 = nb.y;
-      const path = svgEl("path", {
-        d: `M ${ca.x} ${y1} C ${ca.x} ${y1 + 20}, ${cb.x} ${y2 - 20}, ${cb.x} ${y2}`,
-        class: "link"
-      });
-      svg.appendChild(path);
+      const midY = y1 + Math.max(6, (y2 - y1) / 2);
+      let d;
+      if (Math.abs(ca.x - cb.x) < 6) {
+        d = `M ${ca.x} ${y1} L ${ca.x} ${y2}`;
+      } else {
+        d = `M ${ca.x} ${y1} L ${ca.x} ${midY} L ${cb.x} ${midY} L ${cb.x} ${y2}`;
+      }
+      svg.appendChild(svgEl("path", { d, class: "link" }));
     });
 
     // ノード
