@@ -1921,6 +1921,25 @@
   }
 
   // 予備サーバーの一覧を取得（失敗しても本体だけで動く）
+  // ・同じアプリを別の場所に置いたときの候補。ただし「今と同じ世代のAPI」を
+  //   返すことだけ確認できたサーバーにしか切り替えない（古い版に飛ぶと壊れるため）。
+  const BUILTIN_MIRRORS = ["https://mokori.onrender.com"];
+  const REQUIRED_STABILITY = 2;
+
+  async function probeServer(url) {
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 7000);
+      const res = await fetch((url || "") + "/api/health", { cache: "no-store", signal: controller.signal });
+      clearTimeout(t);
+      if (!res.ok) return false;
+      const j = await res.json();
+      return Boolean(j && j.app === "mokori" && Number(j.stability) >= REQUIRED_STABILITY);
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function loadServerCandidates() {
     const list = [""];
     const pref = readServerPref();
@@ -1931,6 +1950,9 @@
         (j.mirrors || []).forEach((u) => { if (!list.includes(u)) list.push(u); });
       }
     } catch (_) {}
+    for (const m of BUILTIN_MIRRORS) {
+      if (m && !list.includes(m)) list.push(m);
+    }
     if (pref && pref !== "auto" && !list.includes(pref)) list.push(pref);
     if (pref && pref !== "auto") {
       // 選んだサーバーを先頭に
@@ -1939,6 +1961,22 @@
       serverCandidates = list;
     }
     activeServer = serverCandidates[0] || "";
+
+    // 予備はバックグラウンドで生存＆世代を確認し、合わないものは候補から外す
+    const mirrors = serverCandidates.filter(Boolean);
+    if (mirrors.length) {
+      (async () => {
+        const ok = [];
+        for (const m of mirrors) {
+          if (await probeServer(m)) ok.push(m);
+        }
+        const prefNow = readServerPref();
+        const keep = serverCandidates.filter((u) => !u || ok.includes(u));
+        if (prefNow && prefNow !== "auto" && ok.includes(prefNow)) keep.unshift(prefNow);
+        serverCandidates = [...new Set(keep)];
+        if (!serverCandidates.includes(activeServer)) activeServer = serverCandidates[0] || "";
+      })();
+    }
   }
 
   function resolveUrl(path) {

@@ -1,0 +1,31 @@
+# Render Blueprint（予備サーバー mokori02）
+#
+# これは「もこり01が止まっても、別サーバーで動き続ける」ための予備サービスの定義です。
+# 使い方: Render ダッシュボード（tukuharu2170@gmail.com でログイン）
+#   → New + → Blueprint → このリポジトリ（hato2170/mokori）を選ぶ → Apply
+# で mokori02 が作られます。作成後、環境変数 FIREBASE_SERVICE_ACCOUNT に
+# mokori01 と同じサービスアカウントJSONを貼り付けてください（Sync: false のため手入力）。
+#
+# さらに、mokori01 側の環境変数に
+#   MOKORI_MIRRORS = https://mokori02.onrender.com
+# を追加すると、アプリが自動で mokori02 を予備として認識します。
+# （アプリ側は /api/health の stability 世代が一致するサーバーにしか切り替えません）
+
+services:
+  - type: web
+    name: mokori02
+    runtime: node
+    plan: free
+    region: oregon
+    branch: main
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: FIREBASE_SERVICE_ACCOUNT
+        sync: false
+      - key: MOKORI_MIRRORS
+        value: https://mokori01.onrender.com
+      - key: NODE_VERSION
+        value: 22

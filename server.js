@@ -969,6 +969,7 @@ app.get("/api/health", (req, res) => {
   res.json({
     ok: true,
     app: "mokori",
+    stability: 2, // 予備サーバー選びに使う世代番号（この版同士なら互換）
     firebaseConfigured: Boolean(db && auth),
     registrationOpen: !isRegistrationDisabled(req),
     maintenance: appSettings.data.maintenance === true,
@@ -1983,6 +1984,78 @@ app.get("/api/chats/:chatId", requireLogin, async (req, res) => {
   } catch (error) {
     console.error("チャット情報取得エラー:", error);
     return res.status(500).json({ error: "チャット情報の取得に失敗しました。" });
+  }
+});
+
+// 🚪 退会（自分のアカウントを削除）
+//   ・パスワード再確認つき。消すのは本人のユーザー情報・ログイン情報・
+//     自分専用ルーム（keep_/ai_）だけで、みんなのトークやメッセージは消さない。
+//   ・全員グループからは「参加者一覧から外す」だけ（グループ自体・履歴は残す）。
+app.post("/api/users/delete-account", requireLogin, async (req, res) => {
+  if (!db || !auth) {
+    return res.status(503).json({ error: "データベースが利用できません。", dbBusy: true });
+  }
+  const myUid = req.user.uid;
+  const password = String((req.body && req.body.password) || "");
+  if (!password) {
+    return res.status(400).json({ error: "パスワードを入力してください。" });
+  }
+
+  try {
+    const userRef = db.collection("users").doc(myUid);
+    const snap = await dbRead("users.me", () => userRef.get());
+    if (!snap.exists) {
+      return res.status(404).json({ error: "アカウントが見つかりません。" });
+    }
+    const data = snap.data() || {};
+    if (!data.passwordHash || !(await passwordMatches(password, data.passwordHash))) {
+      return res.status(401).json({ error: "パスワードが違います。" });
+    }
+
+    const username = String(data.username || "");
+
+    // 1) 自分専用ルームだけ削除（keep_/ai_）
+    for (const id of [`keep_${myUid}`, `ai_${myUid}`]) {
+      try {
+        const chatRef = db.collection("chats").doc(id);
+        const msgs = await chatRef.collection("messages").limit(300).get();
+        const batch = db.batch();
+        msgs.forEach((m) => batch.delete(m.ref));
+        batch.delete(chatRef);
+        await batch.commit().catch(() => {});
+        chatsIndex.map.delete(id);
+        memoryChatMessages.delete(id);
+      } catch (_) {}
+    }
+
+    // 2) 全員グループから自分の分だけ外す
+    try {
+      const allRef = db.collection("chats").doc("all_members");
+      const allSnap = await allRef.get();
+      if (allSnap.exists) {
+        const all = allSnap.data() || {};
+        const members = (all.members || []).filter((u) => u !== myUid);
+        const memberInfo = { ...(all.memberInfo || {}) };
+        delete memberInfo[myUid];
+        await allRef.update({ members, memberInfo });
+        applyChatDocument("all_members", { members, memberInfo });
+      }
+    } catch (_) {}
+
+    // 3) ログイン情報・ユーザー情報
+    if (username) {
+      const key = normalizeUsernameKey(username);
+      await db.collection("usernames").doc(key).delete().catch(() => {});
+      await db.collection("usernames").doc(String(username).toLowerCase()).delete().catch(() => {});
+    }
+    await userRef.delete().catch(() => {});
+    await auth.deleteUser(myUid).catch(() => {});
+    invalidateUserNamesCache();
+
+    return res.json({ ok: true });
+  } catch (e) {
+    console.error("delete-account error:", e);
+    return res.status(500).json({ error: "退会処理に失敗しました。" });
   }
 });
 
