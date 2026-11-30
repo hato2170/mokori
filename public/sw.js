@@ -4,7 +4,7 @@
      （アプリの画面をキャッシュしておき、通信できないときはそれを返す）
    ・API（/api/...）は絶対にキャッシュしない（古いメッセージを見せないため）
    ==================================================== */
-const VERSION = "mokori-sw-v3-2026-11-30";
+const VERSION = "mokori-sw-v4-2026-11-30";
 const SHELL = [
   "/",
   "/chat.html",
@@ -77,16 +77,24 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 静的ファイル: キャッシュ優先（更新はバックグラウンドで）
+  // 静的ファイル: ネットワーク優先（更新をすぐ反映）→ 落ちているときだけキャッシュ
+  //   ※キャッシュ優先にすると、更新したJSがいつまでも古いまま配られてしまうため。
   event.respondWith((async () => {
     const cache = await caches.open(VERSION);
-    const cached = await cache.match(req);
-    const network = fetch(req)
-      .then((res) => {
-        if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(req, { signal: controller.signal });
+      clearTimeout(timer);
+      if (res && res.ok) {
+        cache.put(req, res.clone()).catch(() => {});
         return res;
-      })
-      .catch(() => null);
-    return cached || (await network) || new Response("", { status: 504 });
+      }
+      throw new Error("bad status");
+    } catch (_) {
+      const cached = await cache.match(req);
+      if (cached) return cached;
+      return new Response("", { status: 504 });
+    }
   })());
 });
