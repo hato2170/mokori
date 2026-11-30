@@ -1110,7 +1110,19 @@ function isRegistrationDisabled(req) {
   return appSettings.data.registrationOpen === false;
 }
 
+// 外部のステータスページ（別ホスト）からも状態を読めるようにCORSを許可する
+// （公開情報だけなので * で問題ない）
+function allowStatusCors(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Cache-Control", "no-store");
+}
+
+app.options("/api/health", (req, res) => { allowStatusCors(req, res); res.status(204).end(); });
+
 app.get("/api/health", (req, res) => {
+  allowStatusCors(req, res);
   res.json({
     ok: true,
     app: "mokori",
@@ -1129,6 +1141,7 @@ app.get("/api/health", (req, res) => {
 
 // フロント側が新規登録の可否・メンテ状態を知るための設定（ログイン前でも読める）
 app.get("/api/config", async (req, res) => {
+  allowStatusCors(req, res);
   const settings = await getAppSettings();
   const registrationDisabled = isRegistrationDisabled(req);
   res.json({
@@ -1153,6 +1166,7 @@ app.get("/api/config", async (req, res) => {
 //    環境変数 MOKORI_MIRRORS に「https://mokori02.onrender.com,https://xxx」のように
 //    カンマ区切りで予備サーバーを書いておくと、アプリが自動で切り替える。
 app.get("/api/instances", async (req, res) => {
+  allowStatusCors(req, res);
   const fromEnv = String(process.env.MOKORI_MIRRORS || "")
     .split(",")
     .map((u) => u.trim().replace(/\/+$/, ""))

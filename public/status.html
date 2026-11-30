@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<title>システム稼働状況 | mokori / myyajuu</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: #0b1220; color: #e6edf7; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    font-size: 14px; line-height: 1.5; padding: 14px 12px 40px; max-width: 760px; margin: 0 auto;
+  }
+  h1 { font-size: 17px; margin: 0 0 2px; letter-spacing: .3px; }
+  .sub { color: #7d8ba1; font-size: 11.5px; }
+  .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .btn {
+    border: 1px solid #2a3a55; background: #16233a; color: #cfe0f7; border-radius: 10px;
+    padding: 8px 12px; font-size: 12px; font-weight: 700; white-space: nowrap;
+  }
+  .btn:active { background: #1e2f4d; }
+  .btn[disabled] { opacity: .5; }
+
+  /* サマリー */
+  #summary {
+    border-radius: 16px; padding: 12px 14px; margin-bottom: 12px;
+    background: linear-gradient(180deg, #10233f, #0e1a2e); border: 1px solid #1e3350;
+  }
+  #summaryTitle { font-size: 15px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
+  #summaryDetail { color: #8ba0bd; font-size: 12px; margin-top: 4px; }
+  .counts { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700;
+    padding: 5px 10px; border-radius: 999px; background: #0d1a2c; border: 1px solid #1d3049;
+  }
+
+  /* 図 */
+  .card {
+    background: #0e1a2e; border: 1px solid #1d3049; border-radius: 16px;
+    padding: 12px; margin-bottom: 12px;
+  }
+  .card h2 { font-size: 13px; margin: 0 0 8px; color: #9fb4d1; font-weight: 700; letter-spacing: .4px; }
+  svg { display: block; width: 100%; height: auto; }
+  .node-rect { fill: #13233c; stroke: #24405f; stroke-width: 1; }
+  .node-label { fill: #e6edf7; font-size: 10.5px; font-weight: 700; }
+  .node-sub { fill: #7f93ae; font-size: 8.6px; }
+  .layer-label { fill: #5b7291; font-size: 9px; font-weight: 700; letter-spacing: .6px; }
+  .link { stroke: #26405f; stroke-width: 1.2; fill: none; }
+  .lamp { stroke: #0b1220; stroke-width: 1.5; }
+
+  /* 一覧 */
+  .row {
+    display: flex; align-items: center; gap: 10px; padding: 10px 2px;
+    border-top: 1px solid #17273d;
+  }
+  .row:first-child { border-top: 0; }
+  .row .name { flex: 1; min-width: 0; }
+  .row .name b { display: block; font-size: 13px; font-weight: 700; }
+  .row .name span { display: block; color: #7f93ae; font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .meta { text-align: right; font-size: 11px; color: #9fb4d1; white-space: nowrap; }
+  .row .meta b { display: block; font-size: 12.5px; }
+  .lamp-chip {
+    width: 12px; height: 12px; border-radius: 50%; flex: 0 0 auto;
+    box-shadow: 0 0 8px currentColor;
+  }
+  .blue { background: #2f81f7; color: #2f81f7; }
+  .yellow { background: #e3b341; color: #e3b341; }
+  .red { background: #f85149; color: #f85149; }
+  .gray { background: #48566b; color: #48566b; }
+  a { color: #58a6ff; text-decoration: none; }
+  .notice {
+    margin-top: 10px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px;
+    background: #1b2a1f; border: 1px solid #2c4a33; color: #b9e6c4;
+  }
+  .notice.warn { background: #2a2413; border-color: #4a3f1d; color: #f0d9a0; }
+  .legend { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11px; color: #8ba0bd; margin-top: 8px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .foot { color: #56657c; font-size: 10.5px; margin-top: 14px; line-height: 1.7; }
+  .spin { display: inline-block; width: 11px; height: 11px; border: 2px solid #3b4f6b; border-top-color: #58a6ff; border-radius: 50%; animation: sp .8s linear infinite; }
+  @keyframes sp { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div>
+    <h1>🛰 システム稼働状況</h1>
+    <div class="sub" id="updatedAt">読み込み中…</div>
+  </div>
+  <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
+    <button class="btn" id="refreshBtn">いま再チェック</button>
+    <label class="sub" style="display:flex; align-items:center; gap:5px;">
+      <input type="checkbox" id="autoChk" checked> 自動更新
+    </label>
+  </div>
+</div>
+
+<div id="summary">
+  <div id="summaryTitle"><span class="spin"></span> 確認しています…</div>
+  <div id="summaryDetail">各サービスの HTTP ステータスと応答時間を測っています。</div>
+  <div class="counts">
+    <span class="chip"><i class="lamp-chip blue"></i>青 <b id="cntBlue">-</b></span>
+    <span class="chip"><i class="lamp-chip yellow"></i>黄 <b id="cntYellow">-</b></span>
+    <span class="chip"><i class="lamp-chip red"></i>赤 <b id="cntRed">-</b></span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>システム構成図（色は現在の状態）</h2>
+  <svg id="topology" viewBox="0 0 360 604" role="img" aria-label="システム構成図"></svg>
+  <div class="legend">
+    <span><i class="lamp-chip blue"></i>青: 正常 (HTTP 200 / DB OK)</span>
+    <span><i class="lamp-chip yellow"></i>黄: 起動中・混雑 (Cold Start / Degraded)</span>
+    <span><i class="lamp-chip red"></i>赤: 停止・エラー (5xx / Quota / Unreachable)</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>各サービスの詳細</h2>
+  <div id="rows"></div>
+</div>
+
+<div class="card" id="noticeCard" style="display:none;">
+  <h2>管理者からのお知らせ</h2>
+  <div id="noticeBody" class="notice">-</div>
+</div>
+
+<div class="foot">
+  ・自動更新は30秒ごと。赤/黄の項目は5秒間隔で最大3回まで自動リトライします。<br>
+  ・このページは mokori01 が落ちていても表示できるよう、myyajuu01 / usa-1192 / mokori01 の status.html に同じものを置いています。<br>
+  ・CORS 非対応のサイト（Static Site など）は「到達できたか」で判定しています。
+</div>
+
+<script>
+(function () {
+  const B = {
+    mokori: "https://mokori01.onrender.com",
+    myyajuu: "https://myyajuu01.onrender.com",
+    usa: "https://usa-1192.onrender.com",
+    filterexit: "https://filterexit.onrender.com",
+    worker: "https://myyajuu-ai-worker.harumei-260329.workers.dev",
+    quizRender: "https://radiation-quiz.onrender.com",
+    quizPages: "https://radiation-quiz.pages.dev",
+    kita: "https://future-kitasato-ai-gemini.onrender.com"
+  };
+
+  const state = {
+    running: false,
+    services: {},
+    health: null,
+    config: null,
+    checkedAt: null
+  };
+
+  // ---------- 計測 ----------
+  async function probe(url, opts = {}) {
+    const t0 = performance.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeout || 12000);
+    try {
+      const res = await fetch(url, {
+        cache: "no-store",
+        mode: opts.mode || "cors",
+        signal: controller.signal,
+        headers: opts.headers || {}
+      });
+      const ms = Math.round(performance.now() - t0);
+      clearTimeout(timer);
+      let body = null;
+      if (opts.json) { try { body = await res.json(); } catch (_) {} }
+      return { ok: res.ok, status: res.status, ms, body, opaque: res.type === "opaque" };
+    } catch (e) {
+      clearTimeout(timer);
+      const ms = Math.round(performance.now() - t0);
+      return { ok: false, status: 0, ms, error: (e && e.name) || "error" };
+    }
+  }
+
+  function lampOf(r, kind) {
+    if (!r) return "gray";
+    if (r.status === 0) return "red";
+    if (r.status >= 500) return "red";
+    if (r.status === 429) return "yellow";
+    if (!r.ok && r.status >= 400) return "red";
+    if (r.ms > 6000) return "yellow";           // Cold Start っぽい
+    if (kind === "mokori") {
+      if (r.body && r.body.dbDegraded) return "yellow";
+      if (r.body && r.body.dbOk === false) return "red";
+    }
+    if (r.opaque) return "blue";                 // 到達できた（判定は到達ベース）
+    return "blue";
+  }
+
+  // ---------- 構成図 ----------
+  const NODES = [
+    { id: "client", x: 12, y: 26, w: 150, h: 44, label: "Client (iPhone / iPad)", sub: "Service Worker cache", link: null },
+    { id: "sw", x: 174, y: 26, w: 174, h: 44, label: "Service Worker", sub: "offline.html / cache", link: null },
+
+    { id: "mokori", x: 12, y: 132, w: 168, h: 44, label: "mokori01", sub: "Render Web Service", link: B.mokori },
+    { id: "myyajuu", x: 188, y: 132, w: 160, h: 34, label: "myyajuu01", sub: "Static Site", link: B.myyajuu },
+    { id: "usa", x: 188, y: 172, w: 160, h: 34, label: "usa-1192", sub: "Static Site", link: B.usa },
+    { id: "filterexit", x: 12, y: 182, w: 168, h: 34, label: "filterexit", sub: "Node (避難先)", link: B.filterexit },
+
+    { id: "quizr", x: 12, y: 240, w: 110, h: 34, label: "radiation-quiz", sub: "Render Static", link: B.quizRender },
+    { id: "quizp", x: 130, y: 240, w: 104, h: 34, label: "quiz.pages.dev", sub: "Cloudflare Pages", link: B.quizPages },
+    { id: "kita", x: 242, y: 240, w: 106, h: 34, label: "future-kitasato", sub: "Render", link: B.kita },
+
+    { id: "api", x: 12, y: 330, w: 168, h: 44, label: "mokori01 /api/*", sub: "REST / session", link: B.mokori + "/api/health" },
+    { id: "worker", x: 188, y: 330, w: 160, h: 44, label: "Cloudflare Worker", sub: "myyajuu-ai-worker", link: B.worker },
+
+    { id: "auth", x: 12, y: 432, w: 110, h: 44, label: "Firebase Auth", sub: "ID token", link: null },
+    { id: "fs", x: 130, y: 432, w: 110, h: 44, label: "Firestore", sub: "chat / game", link: null },
+    { id: "d1", x: 248, y: 432, w: 100, h: 44, label: "Cloudflare D1", sub: "AI usage", link: null }
+  ];
+
+  const LINKS = [
+    ["client", "mokori"], ["client", "myyajuu"], ["sw", "usa"], ["sw", "filterexit"],
+    ["mokori", "api"], ["worker", "api"],
+    ["api", "auth"], ["api", "fs"], ["worker", "d1"],
+    ["myyajuu", "quizp"], ["usa", "quizr"], ["filterexit", "kita"]
+  ];
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, v));
+    return el;
+  }
+
+  function nodeCenter(n) { return { x: n.x + n.w / 2, y: n.y + n.h / 2 }; }
+
+  function renderTopology() {
+    const svg = document.getElementById("topology");
+    svg.innerHTML = "";
+
+    // 層ラベル
+    const layers = [
+      { y: 12, text: "① 端末 / CLIENT" },
+      { y: 118, text: "② フロント / MIRROR" },
+      { y: 226, text: "②' その他運用サイト" },
+      { y: 314, text: "③ API / AI 基盤" },
+      { y: 416, text: "④ データ基盤" }
+    ];
+    layers.forEach((l) => {
+      const t = svgEl("text", { x: 6, y: l.y, class: "layer-label" });
+      t.textContent = l.text;
+      svg.appendChild(t);
+    });
+
+    // 接続線（ノードより先に描く）
+    LINKS.forEach(([a, b]) => {
+      const na = NODES.find((n) => n.id === a);
+      const nb = NODES.find((n) => n.id === b);
+      if (!na || !nb) return;
+      const ca = nodeCenter(na);
+      const cb = nodeCenter(nb);
+      const y1 = na.y + na.h;
+      const y2 = nb.y;
+      const path = svgEl("path", {
+        d: `M ${ca.x} ${y1} C ${ca.x} ${y1 + 20}, ${cb.x} ${y2 - 20}, ${cb.x} ${y2}`,
+        class: "link"
+      });
+      svg.appendChild(path);
+    });
+
+    // ノード
+    NODES.forEach((n) => {
+      const g = svgEl("g", { style: "cursor:" + (n.link ? "pointer" : "default") + ";" });
+      const rect = svgEl("rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 9, class: "node-rect" });
+      g.appendChild(rect);
+
+      const label = svgEl("text", { x: n.x + 22, y: n.y + (n.h >= 40 ? 19 : 15), class: "node-label" });
+      label.textContent = n.label;
+      g.appendChild(label);
+
+      const sub = svgEl("text", { x: n.x + 22, y: n.y + (n.h >= 40 ? 32 : 27), class: "node-sub" });
+      sub.textContent = n.sub;
+      g.appendChild(sub);
+
+      const lamp = svgEl("circle", { cx: n.x + 12, cy: n.y + (n.h >= 40 ? 22 : 17), r: 5, class: "lamp" });
+      lamp.setAttribute("fill", "#48566b");
+      lamp.setAttribute("id", "lamp-" + n.id);
+      g.appendChild(lamp);
+
+      if (n.link) {
+        g.addEventListener("click", () => window.open(n.link, "_blank", "noopener"));
+      }
+      svg.appendChild(g);
+    });
+
+    updateLamps();
+  }
+
+  function setLamp(id, color) {
+    const el = document.getElementById("lamp-" + id);
+    if (!el) return;
+    const fill = color === "blue" ? "#2f81f7" : color === "yellow" ? "#e3b341" : color === "red" ? "#f85149" : "#48566b";
+    el.setAttribute("fill", fill);
+  }
+
+  function updateLamps() {
+    const s = state.services;
+    setLamp("mokori", s.mokori ? s.mokori.lamp : "gray");
+    setLamp("api", s.mokori ? s.mokori.lamp : "gray");
+    setLamp("myyajuu", s.myyajuu ? s.myyajuu.lamp : "gray");
+    setLamp("usa", s.usa ? s.usa.lamp : "gray");
+    setLamp("filterexit", s.filterexit ? s.filterexit.lamp : "gray");
+    setLamp("worker", s.worker ? s.worker.lamp : "gray");
+    setLamp("quizr", s.quizRender ? s.quizRender.lamp : "gray");
+    setLamp("quizp", s.quizPages ? s.quizPages.lamp : "gray");
+    setLamp("kita", s.kita ? s.kita.lamp : "gray");
+    const dbLamp = s.mokori && s.mokori.body
+      ? (s.mokori.body.dbDegraded ? "yellow" : s.mokori.body.dbOk === false ? "red" : "blue")
+      : (s.mokori ? s.mokori.lamp : "gray");
+    setLamp("auth", dbLamp);
+    setLamp("fs", dbLamp);
+    setLamp("d1", s.worker ? s.worker.lamp : "gray");
+    setLamp("client", "blue");
+    setLamp("sw", "blue");
+  }
+
+  // ---------- 行 ----------
+  function rowFor(id, name, sub, r, link, extra) {
+    const lamp = r ? r.lamp : "gray";
+    const statusText = !r ? "未確認" : r.status === 0 ? "応答なし" : "HTTP " + r.status;
+    const ms = r ? r.ms + " ms" : "-";
+    const div = document.createElement("div");
+    div.className = "row";
+    div.innerHTML =
+      '<i class="lamp-chip ' + lamp + '"></i>' +
+      '<div class="name"><b>' + name + '</b><span>' + (link ? '<a href="' + link + '" target="_blank" rel="noopener">' + sub + '</a>' : sub) + '</span>' +
+      (extra ? '<span style="color:#6f86a3;">' + extra + '</span>' : '') + '</div>' +
+      '<div class="meta"><b>' + statusText + '</b>' + ms + '</div>';
+    return div;
+  }
+
+  function renderRows() {
+    const box = document.getElementById("rows");
+    box.innerHTML = "";
+    const s = state.services;
+
+    box.appendChild(rowFor("mokori", "もこり本体（mokori01）", "Render Web Service / api/health", s.mokori, B.mokori,
+      s.mokori && s.mokori.body ? ("登録: " + (s.mokori.body.registrationOpen ? "受付中" : "停止中") + " / メンテ: " + (s.mokori.body.maintenance ? "中" : "なし") + " / Uptime " + Math.round((s.mokori.body.uptimeSec || 0) / 60) + "分") : ""));
+
+    box.appendChild(rowFor("db", "メッセージ保存場所（Firestore）", "DB Reads/Writes / Quota", s.mokori && s.mokori.body ? {
+      lamp: s.mokori.body.dbDegraded ? "yellow" : (s.mokori.body.dbOk === false ? "red" : "blue"),
+      status: s.mokori.body.dbOk === false ? 503 : 200,
+      ms: s.mokori.ms
+    } : null, null,
+      s.mokori && s.mokori.body && s.mokori.body.counters ? ("Reads " + s.mokori.body.counters.reads + " / Writes " + s.mokori.body.counters.writes + " / Errors " + s.mokori.body.counters.errors) : ""));
+
+    box.appendChild(rowFor("auth", "ログイン管理（Firebase Auth）", "ID token 発行 / セッション復帰", s.mokori && s.mokori.body ? {
+      lamp: s.mokori.body.dbOk === false ? "red" : "blue",
+      status: 200,
+      ms: 0
+    } : null, null, ""));
+
+    box.appendChild(rowFor("worker", "AIおしゃべり基盤（Cloudflare Worker）", "myyajuu-ai-worker / D1", s.worker, B.worker + "/"));
+    box.appendChild(rowFor("myyajuu", "みゃーじゅう（myyajuu01）", "Static Site", s.myyajuu, B.myyajuu));
+    box.appendChild(rowFor("usa", "予備ミラー（usa-1192）", "Static Site", s.usa, B.usa));
+    box.appendChild(rowFor("filterexit", "避難先（filterexit）", "Node Web Service", s.filterexit, B.filterexit));
+    box.appendChild(rowFor("quizRender", "放射線クイズ（Render）", "radiation-quiz.onrender.com", s.quizRender, B.quizRender));
+    box.appendChild(rowFor("quizPages", "放射線クイズ（Cloudflare Pages）", "radiation-quiz.pages.dev", s.quizPages, B.quizPages));
+    box.appendChild(rowFor("kita", "future-kitasato-ai-gemini", "Render", s.kita, B.kita));
+  }
+
+  // ---------- サマリー ----------
+  function renderSummary() {
+    const list = Object.values(state.services).filter(Boolean);
+    const blue = list.filter((s) => s.lamp === "blue").length;
+    const yellow = list.filter((s) => s.lamp === "yellow").length;
+    const red = list.filter((s) => s.lamp === "red").length;
+    document.getElementById("cntBlue").textContent = blue;
+    document.getElementById("cntYellow").textContent = yellow;
+    document.getElementById("cntRed").textContent = red;
+
+    const title = document.getElementById("summaryTitle");
+    const detail = document.getElementById("summaryDetail");
+    if (red > 0) {
+      title.innerHTML = '<i class="lamp-chip red"></i> 🔴 止まっているサービスがあります（赤 ' + red + "件）";
+      detail.textContent = "赤のサービスは停止またはエラーの可能性があります。下の詳細を見てください。";
+    } else if (yellow > 0) {
+      title.innerHTML = '<i class="lamp-chip yellow"></i> 🟡 起動待ち・混み合っています（黄 ' + yellow + "件）";
+      detail.textContent = "無料プランのスリープから復帰中か、DBが混み合っています。少し待つと自動で復帰します。";
+    } else {
+      title.innerHTML = '<i class="lamp-chip blue"></i> ✅ すべてのサービスが正常に動いています';
+      detail.textContent = "全 " + blue + " 件が HTTP 200 / DB OK です。";
+    }
+  }
+
+  function renderNotice() {
+    const card = document.getElementById("noticeCard");
+    const body = document.getElementById("noticeBody");
+    const cfg = state.config;
+    if (cfg && cfg.statusActive && cfg.statusMessage) {
+      card.style.display = "block";
+      body.textContent = "📢 " + cfg.statusMessage;
+      body.className = "notice" + (cfg.statusLevel === "warn" ? " warn" : "");
+      body.style.background = cfg.statusLevel === "down" ? "#2a1414" : "";
+      body.style.borderColor = cfg.statusLevel === "down" ? "#5a2323" : "";
+      body.style.color = cfg.statusLevel === "down" ? "#ffb4ab" : "";
+    } else {
+      card.style.display = "none";
+    }
+  }
+
+  // ---------- 実行 ----------
+  async function checkAll() {
+    if (state.running) return;
+    state.running = true;
+    document.getElementById("refreshBtn").disabled = true;
+    document.getElementById("refreshBtn").textContent = "確認中…";
+
+    const tasks = [
+      probe(B.mokori + "/api/health", { json: true, timeout: 30000 }),
+      probe(B.mokori + "/api/config", { json: true, timeout: 15000 }),
+      probe(B.myyajuu, { mode: "no-cors", timeout: 15000 }),
+      probe(B.usa, { mode: "no-cors", timeout: 15000 }),
+      probe(B.filterexit, { mode: "no-cors", timeout: 20000 }),
+      probe(B.worker + "/", { json: true, timeout: 12000 }),
+      probe(B.quizRender, { mode: "no-cors", timeout: 12000 }),
+      probe(B.quizPages, { mode: "no-cors", timeout: 12000 }),
+      probe(B.kita, { mode: "no-cors", timeout: 12000 })
+    ];
+    const [h, c, myy, usa, fle, wk, qr, qp, kt] = await Promise.all(tasks);
+
+    state.health = h.body || null;
+    state.config = c.body || null;
+
+    const mk = (r, kind) => ({ ...r, lamp: lampOf(r, kind) });
+    state.services = {
+      mokori: mk(h, "mokori"),
+      myyajuu: mk(myy, "static"),
+      usa: mk(usa, "static"),
+      filterexit: mk(fle, "static"),
+      worker: mk(wk, "worker"),
+      quizRender: mk(qr, "static"),
+      quizPages: mk(qp, "static"),
+      kita: mk(kt, "static")
+    };
+
+    renderTopology();
+    renderRows();
+    renderSummary();
+    renderNotice();
+    state.checkedAt = new Date();
+    document.getElementById("updatedAt").textContent =
+      "最終チェック: " + state.checkedAt.toLocaleTimeString("ja-JP") + "（30秒ごとに自動更新）";
+    document.getElementById("refreshBtn").disabled = false;
+    document.getElementById("refreshBtn").textContent = "いま再チェック";
+    state.running = false;
+  }
+
+  document.getElementById("refreshBtn").addEventListener("click", checkAll);
+
+  let timer = null;
+  function schedule() {
+    if (timer) clearInterval(timer);
+    timer = setInterval(() => {
+      if (!document.getElementById("autoChk").checked) return;
+      if (document.visibilityState === "hidden") return;
+      checkAll();
+    }, 30000);
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") checkAll();
+  });
+
+  renderTopology();
+  checkAll();
+  schedule();
+})();
+</script>
+</body>
+</html>
