@@ -1354,9 +1354,18 @@
       </button>
     </div>
 
-    <div style="margin-bottom:20px;">
+    <div style="margin-bottom:14px;">
       <h2 style="margin:0 0 4px;font-size:22px;color:#f8fafc;">🎮 mokori ゲーム広場</h2>
       <p style="margin:0;font-size:13px;color:#94a3b8;">友だちや全体グループに対戦カードを転送して即マルチプレイ！</p>
+    </div>
+
+    <!-- 🛋 待合室（ロビー） -->
+    <div id="gameLobbyPanel" style="margin-bottom:18px;background:#111c33;border:1px solid #24344f;border-radius:14px;padding:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <div style="font-weight:700;font-size:14px;color:#f8fafc;">🛋 待合室（オンライン対戦）</div>
+        <button onclick="window.openLobbyCreate()" style="background:#2563eb;border:0;color:#fff;padding:7px 12px;border-radius:9px;font-size:12px;font-weight:700;">＋ 部屋を作る</button>
+      </div>
+      <div id="lobbyRoomList" style="font-size:12.5px;color:#94a3b8;">読み込み中…</div>
     </div>
 
     <div style="display:flex;flex-direction:column;gap:12px;padding-bottom:30px;">
@@ -1832,6 +1841,7 @@
 <script src="/fortnite3d.js"></script>
 <script src="/shogi.js?v=20261106_1"></script>
 <script src="/games.js?v=20261106_1"></script>
+<script src="/lobby.js?v=20261130_1"></script>
 <script src="/line_unlimited.js?v=20261105_25"></script>
 
 <script>

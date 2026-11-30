@@ -12,6 +12,7 @@ const SHELL = [
   "/games.css",
   "/ai.css",
   "/games.js",
+  "/lobby.js",
   "/offline.html"
 ];
 
