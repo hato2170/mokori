@@ -4330,7 +4330,9 @@ function renderProxyError(title, detail, retryUrl, extra) {  const links = (extr
 app.use(async (req, res, next) => {
   if (req.method === "GET" && req.path.startsWith("/api/")) {
     const filename = req.path.slice(5);
-    const knownApiPrefixes = ["system", "health", "register", "login", "users", "friends", "chats", "games", "calls", "music", "voom", "proxy", "tube", "tiktok", "instagram", "media", "tempmail", "ai"];
+    // ここに無い /api/xxx は「プロキシ内の相対パス」とみなして上流へ取りに行ってしまう。
+    // 管理APIなどを追加したら必ずここにも足す（足し忘れると404「Not found」になる）。
+    const knownApiPrefixes = ["system", "health", "register", "login", "session", "users", "friends", "chats", "games", "calls", "music", "voom", "proxy", "tube", "tiktok", "instagram", "media", "tempmail", "ai", "admin", "probe", "config", "instances"];
     const firstPart = filename.split("/")[0].toLowerCase();
     if (!knownApiPrefixes.includes(firstPart)) {
       if (filename.includes("poki-sdk")) {
