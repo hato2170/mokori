@@ -2712,6 +2712,7 @@ const LOBBY_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 function normalizeRoom(room) {
   if (!room) return room;
   room.players = Array.isArray(room.players) ? room.players : [];
+  if (!room.maxPlayers) room.maxPlayers = GAME_MAX_PLAYERS[room.gameType] || 4;
   room.ready = room.ready && typeof room.ready === "object" ? room.ready : {};
   room.status = room.status || "waiting";
   room.createdAt = room.createdAt || room.updatedAt || Date.now();
