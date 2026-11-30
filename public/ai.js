@@ -934,7 +934,9 @@ async function sendMessage(rawText) {
     }
     fullMessageText += `\n\n【添付: ${attachment.name}】\n${snippet}`;
   } else if (attachment?.type === "image") {
-    fullMessageText += `\n\n【添付画像: ${attachment.name}】`;
+    // このAIは画像の中身を読み取れない（Workerが画像入力に未対応）。
+    // 名前だけ渡すと「見たふり」の答えが返るので、見えないことをはっきり伝える。
+    fullMessageText += `\n\n【画像を添付: ${attachment.name}（このAIは画像の中身を読み取れません。必要なら写っているものをことばで説明します）】`;
   }
 
   if ([...fullMessageText].length > 1450) {
@@ -960,7 +962,12 @@ async function sendMessage(rawText) {
   try {
     const modelChain = targetModelId === "@cf/meta/llama-3.2-3b-instruct"
       ? [targetModelId]
-      : [targetModelId, "@cf/meta/llama-3.2-3b-instruct"];
+      : [
+          targetModelId,
+          // 2026-12-01: 以前はすぐ Llama 3.2 3B に落ちていたが、3B は日本語で事実と違う答えを
+          // 返しやすく「精度が悪い」原因になっていた。品質を保てる 70B を先に試す。
+          ...["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.2-3b-instruct"].filter((m) => m !== targetModelId),
+        ];
     let data = null;
     let lastStatus = 0;
     let lastErrData = {};
@@ -1019,7 +1026,8 @@ async function sendMessage(rawText) {
       // 回数上限・認証・入力の問題はモデルを変えても同じなので、そこで打ち切る
       if ([400, 401, 403, 409, 413, 429].includes(response.status)) break;
       if (modelIdx < modelChain.length - 1) {
-        statusEl.textContent = `${targetModelInfo.name} が応答しないため、Llama 3.2 3B で再試行しています…`;
+        const nextName = (MODEL_CATALOG[modelChain[modelIdx + 1]] || {}).name || "別のモデル";
+        statusEl.textContent = `${targetModelInfo.name} が応答しないため、${nextName} で再試行しています…`;
       }
     }
 
@@ -1065,7 +1073,7 @@ async function sendMessage(rawText) {
     promptEl.value = text;
     if (attachment) {
       currentAttachment = attachment;
-      showAttachmentPreview(attachment.name, "📄");
+      showAttachmentPreview(attachment.name, attachment.isImage ? "🖼️" : "📄");
     }
     showError(error?.message || "通信エラーが発生しました。");
     statusEl.textContent = "回答の取得に失敗しました。";
@@ -1087,7 +1095,7 @@ if (chatFormEl) {
     if ((!text && !currentAttachment) || !currentUser || generating || loadingHistory) return;
     promptEl.value = "";
     promptEl.style.height = "auto";
-    await sendMessage(text || "ファイルを解析してください。");
+    await sendMessage(text || (currentAttachment?.isImage ? "画像を添付しました。" : "ファイルを解析してください。"));
   });
 }
 

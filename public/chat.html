@@ -798,6 +798,46 @@
     }
     .tool-btn:hover { background: #f0eee8; }
 
+    /* 送信前の写真プレビュー（ここで×を押せば取り消せる。送信ボタンを押すまで送られない） */
+    #pendingImageBar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      background: #fbfaf6;
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    #pendingImageBar.hidden { display: none; }
+    #pendingImageThumb {
+      width: 46px;
+      height: 46px;
+      object-fit: cover;
+      border-radius: 9px;
+      border: 1px solid #e2dfd5;
+      background: #fff;
+      flex-shrink: 0;
+    }
+    #pendingImageInfo {
+      flex: 1;
+      min-width: 0;
+      font-size: 12px;
+      color: #6d6a61;
+      line-height: 1.4;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #pendingImageCancel {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #f0eee8;
+      color: #636158;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+
     #messageInput {
       flex: 1;
       min-width: 0;
@@ -1220,6 +1260,13 @@
       <!-- スタンプパレット (ドロワー) -->
       <div id="stampDrawer" class="hidden">
         <!-- JSでスタンプアイテム描画 -->
+      </div>
+
+      <!-- 送信前の写真プレビュー -->
+      <div id="pendingImageBar" class="hidden">
+        <img id="pendingImageThumb" alt="添付する写真">
+        <span id="pendingImageInfo">写真を添付します（送信ボタンで送る）</span>
+        <button id="pendingImageCancel" type="button" title="添付を取り消す">✕</button>
       </div>
 
       <!-- フッター入力バー -->
@@ -1967,7 +2014,9 @@
   // 予備サーバーの一覧を取得（失敗しても本体だけで動く）
   // ・同じアプリを別の場所に置いたときの候補。ただし「今と同じ世代のAPI」を
   //   返すことだけ確認できたサーバーにしか切り替えない（古い版に飛ぶと壊れるため）。
-  const BUILTIN_MIRRORS = ["https://mokori.onrender.com"];
+  // ・/api/instances が読めないときの控え。自分自身は候補から外す。
+  const BUILTIN_MIRRORS = ["https://mokori02.onrender.com", "https://mokori01.onrender.com"]
+    .filter((u) => { try { return new URL(u).hostname !== location.hostname; } catch (_) { return false; } });
   const REQUIRED_STABILITY = 2;
 
   async function probeServer(url) {
@@ -2622,6 +2671,8 @@
     replyingTo = null;
     updateReplyingBar();
     closeMsgMenu();
+    // 別のトークに移動したら、前のトーク用の写真添付は持ち越さない
+    if (typeof clearPendingImage === "function") clearPendingImage();
 
     // モバイル画面でルームを表示
     document.getElementById("chatRoom").classList.add("mobile-active");
@@ -2962,6 +3013,16 @@
             openLightbox(msg.imageUrl);
           });
           bubble.appendChild(img);
+          // 写真に一言そえて送ったときは、写真の下にその文面も出す
+          const withText = (msg.originalText || "").trim();
+          if (withText) {
+            const cap = document.createElement("span");
+            cap.className = "msg-text";
+            cap.style.display = "block";
+            cap.style.marginTop = "6px";
+            cap.textContent = withText;
+            bubble.appendChild(cap);
+          }
         }
         // テキスト
         else {
@@ -3184,7 +3245,8 @@
       showToast("送信に失敗しました: " + (err && err.message ? err.message : "不明なエラー"));
       return false;
     } finally {
-      sendBtn.disabled = false;
+      if (typeof updateSendButtonState === "function") updateSendButtonState();
+      else sendBtn.disabled = false;
     }
   }
 
@@ -3459,23 +3521,64 @@
   };
 
   // 画像アップロード (最適化圧縮付き)
+  //  ⚠ 2026-12-01: 以前は写真を選んだ瞬間に sendMessage していて、
+  //     一言添えたいときも先に送られてしまっていた。
+  //     いまは「添付プレビュー」にだけ置いて、送信ボタンを押したときに送る。
   const imageInput = document.getElementById("imageFileInput");
+  const pendingImageBar = document.getElementById("pendingImageBar");
+  const pendingImageThumb = document.getElementById("pendingImageThumb");
+  const pendingImageInfo = document.getElementById("pendingImageInfo");
+  let pendingImage = null; // { dataUrl, name }
+
+  function renderPendingImage() {
+    if (!pendingImageBar) return;
+    if (pendingImage) {
+      if (pendingImageThumb) pendingImageThumb.src = pendingImage.dataUrl;
+      if (pendingImageInfo) pendingImageInfo.textContent = "📷 " + pendingImage.name + "（送信ボタンで送る）";
+      pendingImageBar.classList.remove("hidden");
+    } else {
+      pendingImageBar.classList.add("hidden");
+      if (pendingImageThumb) pendingImageThumb.removeAttribute("src");
+    }
+    updateSendButtonState();
+  }
+
+  function clearPendingImage() {
+    pendingImage = null;
+    if (imageInput) imageInput.value = "";
+    renderPendingImage();
+  }
+
+  // 文字がないときでも、写真が付いていれば送信できる
+  function updateSendButtonState() {
+    const sendBtnEl = document.getElementById("sendBtn");
+    const inputEl = document.getElementById("messageInput");
+    if (!sendBtnEl) return;
+    const hasText = Boolean(inputEl && inputEl.value.trim());
+    sendBtnEl.disabled = !(hasText || pendingImage);
+  }
+  window.clearPendingImage = clearPendingImage;
+
   document.getElementById("imageUploadBtn").addEventListener("click", () => imageInput.click());
   imageInput.addEventListener("change", async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     try {
       const compressedDataUrl = await window.compressImageFile(file, 1024, 1024, 0.8);
-      sendMessage({
-        type: "image",
-        imageUrl: compressedDataUrl
-      });
+      pendingImage = { dataUrl: compressedDataUrl, name: file.name || "写真" };
+      renderPendingImage();
+      const input = document.getElementById("messageInput");
+      if (input) input.focus();
     } catch (err) {
-      alert("画像の送信に失敗しました: " + err.message);
+      showToast("画像を読み込めませんでした: " + (err && err.message ? err.message : "不明なエラー"));
     } finally {
       imageInput.value = "";
     }
   });
+
+  if (pendingImageBar) {
+    document.getElementById("pendingImageCancel").addEventListener("click", clearPendingImage);
+  }
 
   // スタンプドロワーのトグル
   document.getElementById("stampToggleBtn").addEventListener("click", () => {
@@ -3487,25 +3590,29 @@
   const sendBtn = document.getElementById("sendBtn");
 
   msgInput.addEventListener("input", () => {
-    sendBtn.disabled = msgInput.value.trim().length === 0;
+    updateSendButtonState();
     msgInput.style.height = "auto";
     msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + "px";
   });
 
   async function submitInputText() {
     const text = msgInput.value.trim();
-    if (!text) return;
+    const image = pendingImage;
+    if (!text && !image) return;
     sendBtn.disabled = true;
-    const ok = await sendMessage({ type: "text", text });
+    // 写真に一言そえているときは、写真と文章をまとめて送る
+    const ok = image
+      ? await sendMessage({ type: "image", imageUrl: image.dataUrl, text })
+      : await sendMessage({ type: "text", text });
     if (ok) {
       msgInput.value = "";
       msgInput.style.height = "auto";
-      sendBtn.disabled = true;
+      if (image) clearPendingImage();
     } else {
-      // 失敗したら文面を残す（打ち直させない）
-      sendBtn.disabled = false;
+      // 失敗したら文面・写真を残す（選び直させない）
       msgInput.focus();
     }
+    updateSendButtonState();
   }
 
   msgInput.addEventListener("keydown", (e) => {

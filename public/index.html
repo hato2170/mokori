@@ -135,6 +135,9 @@
 
       <button class="submit" id="submitButton" type="submit">ログイン</button>
       <p id="message" role="status" aria-live="polite"></p>
+      <p id="mirrorHint" hidden style="margin:2px 0 0;text-align:center;font-size:12px;">
+        <a id="mirrorLink" href="#" style="color:#806254;text-decoration:underline;">予備サーバーで試す</a>
+      </p>
     </form>
     <div class="foot">mokori · みんなの居場所<br><a href="/status.html" style="color:#b0ada4;font-size:11px;">🛰 システム稼働状況を見る</a></div>
   </main>
@@ -268,6 +271,104 @@
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
+    // ====================================================
+    // ログインの予備サーバー切替
+    //   ・サーバー自体の不調（通信失敗・タイムアウト・5xx・HTMLのエラー画面）のときは、
+    //     自動で予備サーバー（もこり02）へ移って、もう一度ログインしてもらう。
+    //   ・パスワード違いや未登録（401）は移らず、その場でエラーを出す。
+    //     （その場合も「予備サーバーで試す」リンクは出しておく）
+    //   ・移った先（02）でまた失敗しても、それ以上は自動で移らない（ループ防止）
+    // ====================================================
+    const MIRROR_URLS = ["https://mokori02.onrender.com", "https://mokori01.onrender.com"];
+    const SELF_HOST = location.hostname.toLowerCase();
+    const mirrorHint = document.getElementById("mirrorHint");
+    const mirrorLink = document.getElementById("mirrorLink");
+
+    function mirrorCandidates() {
+      return MIRROR_URLS.filter((u) => {
+        try { return new URL(u).hostname.toLowerCase() !== SELF_HOST; } catch (_) { return false; }
+      });
+    }
+
+    function rememberMirror(url) {
+      try { localStorage.setItem("mokori_login_mirror", url); } catch (_) {}
+    }
+
+    function hideMirrorHint() {
+      if (mirrorHint) mirrorHint.hidden = true;
+    }
+
+    // 失敗したときにだけ「予備サーバーで試す」リンクを出す
+    function showMirrorHint(username) {
+      const list = mirrorCandidates();
+      if (!list.length || !mirrorLink || !mirrorHint) return;
+      let host = list[0];
+      try { host = new URL(list[0]).hostname; } catch (_) {}
+      mirrorLink.textContent = "予備サーバー（" + host + "）で試す";
+      mirrorLink.href = list[0] + "/?hop=1" + (username ? "&u=" + encodeURIComponent(username) : "");
+      mirrorHint.hidden = false;
+    }
+
+    async function probeMirror(base) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        const res = await fetch(base + "/api/health", { cache: "no-store", signal: controller.signal });
+        if (!res.ok) return false;
+        const j = await res.json();
+        return Boolean(j && j.app === "mokori" && Number(j.stability) >= 2);
+      } catch (_) {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // 予備サーバーへ移る。移れたら true（このあとページが切り替わる）
+    async function switchToMirror(username) {
+      const params = new URLSearchParams(location.search);
+      const hop = Number(params.get("hop") || "0");
+      if (hop >= 1) return false; // 1回移ったらもう自動では移らない
+      const list = mirrorCandidates();
+      if (!list.length) return false;
+
+      message.textContent = "サーバーが応答していないため、予備サーバーを確認しています…";
+      submitButton.disabled = true;
+      submitButton.textContent = "予備サーバーに切り替え中…";
+
+      const results = await Promise.all(list.map((base) => probeMirror(base)));
+      const index = results.findIndex(Boolean);
+      if (index < 0) return false;
+      const base = list[index];
+      rememberMirror(base);
+      const next = base + "/?failover=1&hop=" + (hop + 1) + "&from=" + encodeURIComponent(SELF_HOST) + (username ? "&u=" + encodeURIComponent(username) : "");
+      message.textContent = "予備サーバーに切り替えます…";
+      location.replace(next);
+      return true;
+    }
+
+    // 画面を開いたときに「予備サーバーへ切り替えました」の案内とユーザー名を出す
+    (function applyFailoverNotice() {
+      const params = new URLSearchParams(location.search);
+      if (params.get("failover") === "1") {
+        const banner = document.getElementById("statusBanner");
+        if (banner) {
+          // どこから移ってきたか（もこり01 / もこり02）を案内文に入れる
+          const fromHost = (params.get("from") || "mokori01.onrender.com").toLowerCase();
+          const fromLabel = fromHost.includes("02") ? "もこり02" : "もこり01";
+          const toLabel = SELF_HOST.includes("02") ? "もこり02" : SELF_HOST.includes("01") ? "もこり01" : "このサーバー";
+          banner.style.display = "block";
+          banner.textContent = fromLabel + "が応答しなかったため、予備サーバー（" + toLabel + "）に切り替えました。お手数ですが、もう一度「ログイン」を押してください。";
+          banner.style.background = "#fef3c7";
+          banner.style.color = "#92400e";
+        }
+        const u = params.get("u") || "";
+        const userInput = document.getElementById("username");
+        if (u && userInput) userInput.value = u;
+        if (u) passwordInput.focus();
+      }
+    })();
+
     loginTab.addEventListener("click", () => setMode("login"));
     registerTab.addEventListener("click", () => setMode("register"));
 
@@ -279,30 +380,81 @@
         return;
       }
 
+      const usernameValue = document.getElementById("username").value.trim();
       submitButton.disabled = true;
       submitButton.textContent = "処理中…";
       message.textContent = "";
+      hideMirrorHint();
+
+      // 通信が返ってこないときも「ずっと処理中」にならないように上限を置く
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 25000);
+      let response = null;
+      let serverTrouble = false;
 
       try {
-        const response = await fetch(
-          mode === "register" ? "/api/register" : "/api/login",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              username: document.getElementById("username").value.trim(),
-              password: passwordInput.value
-            })
-          }
-        );
+        try {
+          response = await fetch(
+            mode === "register" ? "/api/register" : "/api/login",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                username: usernameValue,
+                password: passwordInput.value
+              }),
+              signal: controller.signal,
+              cache: "no-store"
+            }
+          );
+        } catch (_) {
+          // 通信失敗・タイムアウト → サーバー自体の不調とみなす
+          serverTrouble = true;
+        }
+        clearTimeout(timer);
 
-        const result = await response.json();
+        let result = {};
+        if (!serverTrouble && response) {
+          const contentType = response.headers.get("content-type") || "";
+          if (contentType.includes("application/json")) {
+            result = await response.json().catch(() => ({}));
+          } else {
+            // Renderの「Service Unavailable」など、JSONでないエラー画面
+            if (!response.ok) {
+              serverTrouble = true;
+            } else {
+              throw new Error("サーバーの応答を読み取れませんでした。");
+            }
+          }
+        }
+
+        // サーバー側の不調（5xx・503・404・HTMLエラー）は予備サーバーへ
+        if (!serverTrouble && response && !response.ok) {
+          if (response.status >= 500 || response.status === 404 || response.status === 408) {
+            serverTrouble = true;
+          }
+        }
+
+        if (serverTrouble) {
+          const moved = await switchToMirror(usernameValue);
+          if (moved) return; // 画面が切り替わる
+          submitButton.disabled = false;
+          submitButton.textContent = mode === "register" ? "アカウントを作成" : "ログイン";
+          message.textContent = "サーバーに接続できません。少し待って再度試してね。";
+          showMirrorHint(usernameValue);
+          return;
+        }
 
         if (!response.ok) {
           if (result && result.registrationDisabled) {
             showRegistrationClosed(result.error);
           }
-          throw new Error(result.error || "処理に失敗しました。");
+          if (response.status === 429) {
+            throw new Error("試す回数が多すぎます。少し待ってからもう一度試してね。");
+          }
+          const err = new Error(result.error || "処理に失敗しました。");
+          err.expected = true; // パスワード違いなど、想定内の失敗
+          throw err;
         }
 
         try {
@@ -310,15 +462,19 @@
         } catch (_) {}
         await auth.signInWithCustomToken(result.token);
 
-      window.location.href = "/chat.html";
+        window.location.href = "/chat.html";
       } catch (error) {
-        console.error(error);
+        clearTimeout(timer);
+        if (error && error.expected) console.warn(error.message);
+        else console.error(error);
         message.textContent =
           error.message === "Failed to fetch"
             ? "サーバーに接続できません。少し待って再度試してね。"
             : error.code === "auth/invalid-custom-token"
             ? "認証設定を確認する必要があります。"
             : error.message || "エラーが発生しました。";
+        // パスワード違いなどでも、どうしてもつながらないとき用に切替リンクは出しておく
+        showMirrorHint(usernameValue);
       } finally {
         submitButton.disabled = false;
         submitButton.textContent =

@@ -32,7 +32,7 @@ test("1本目のモデルで成功したらそのまま返す", async () => {
   assert.strictEqual(r.error, "");
 });
 
-test("1本目が503 empty_model_responseなら Llama に落ちて成功する", async () => {
+test("1本目が503 empty_model_responseなら同じモデルで1回試し、Llama 3.3 70B で成功する", async () => {
   const calls = [];
   const fetchImpl = async (url, opts) => {
     const body = JSON.parse(opts.body);
@@ -40,10 +40,26 @@ test("1本目が503 empty_model_responseなら Llama に落ちて成功する", 
     if (body.model === "@cf/openai/gpt-oss-20b") return jsonResponse(503, { error: "empty_model_response", message: "no response" });
     return ok({ conversationId: "conv-2", assistantMessage: { content: "東京です。" } });
   };
-  const r = await generateAiReply({ authHeader: "Bearer x", message: "首都は？", fetchImpl, log: () => {} });
-  assert.deepStrictEqual(calls, ["@cf/openai/gpt-oss-20b", "@cf/meta/llama-3.2-3b-instruct"]);
+  const r = await generateAiReply({ authHeader: "Bearer x", message: "首都は？", fetchImpl, log: () => {}, sleep: async () => {} });
+  assert.deepStrictEqual(calls, [
+    "@cf/openai/gpt-oss-20b",
+    "@cf/openai/gpt-oss-20b",
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+  ]);
   assert.strictEqual(r.text, "東京です。");
   assert.strictEqual(r.conversationId, "conv-2");
+});
+
+test("空の返事（200 but 空）も同じモデルでやり直して救う", async () => {
+  const calls = [];
+  const fetchImpl = async (url, opts) => {
+    calls.push(JSON.parse(opts.body).model);
+    if (calls.length === 1) return ok({ assistantMessage: { content: "   " } });
+    return ok({ assistantMessage: { content: "やり直しで成功" } });
+  };
+  const r = await generateAiReply({ authHeader: "Bearer x", message: "hi", fetchImpl, log: () => {}, sleep: async () => {} });
+  assert.deepStrictEqual(calls, ["@cf/openai/gpt-oss-20b", "@cf/openai/gpt-oss-20b"]);
+  assert.strictEqual(r.text, "やり直しで成功");
 });
 
 test("会話がいっぱい(409)なら新しい会話として同じモデルで再試行して成功する", async () => {
@@ -90,7 +106,11 @@ test("タイムアウトは次のモデルへ進み、両方だめなら timeout
     throw err;
   };
   const r = await generateAiReply({ authHeader: "Bearer x", message: "hi", fetchImpl, log: () => {} });
-  assert.deepStrictEqual(calls, ["@cf/openai/gpt-oss-20b", "@cf/meta/llama-3.2-3b-instruct"]);
+  assert.deepStrictEqual(calls, [
+    "@cf/openai/gpt-oss-20b",
+    "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "@cf/meta/llama-3.2-3b-instruct",
+  ]);
   assert.strictEqual(r.text, "");
   assert.strictEqual(r.error, "timeout");
   assert.match(aiErrorText(r.error), /時間内に返ってこなかった/);

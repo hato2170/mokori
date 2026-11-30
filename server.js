@@ -1188,6 +1188,8 @@ app.get("/api/health", (req, res) => {
     ok: true,
     app: "mokori",
     stability: 2, // 予備サーバー選びに使う世代番号（この版同士なら互換）
+    // どのコミットが動いているか（デプロイ確認用。Renderが自動で入れる短縮SHA）
+    build: String(process.env.RENDER_GIT_COMMIT || "").slice(0, 7),
     firebaseConfigured: Boolean(db && auth),
     registrationOpen: !isRegistrationDisabled(req),
     maintenance: appSettings.data.maintenance === true,
@@ -2546,7 +2548,8 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
     }
 
     let previewText = text;
-    if (type === "image") previewText = "📷 [画像]";
+    // 写真に一言そえて送れるようにしたので、一覧のプレビューにも文面を残す
+    if (type === "image") previewText = text ? `📷 ${text}` : "📷 [画像]";
     if (type === "stamp") previewText = "🐐 [スタンプ]";
     const gameInvite = req.body.gameInvite || null;
     if (type === "game_invite") {
@@ -2662,16 +2665,30 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
           }
 
           const authHeader = req.headers.authorization || "";
+          // 写真は AI が中身を見られない（画像入力は未対応）ので、
+          // 何も送らずにエラーで終わらせず、写真が届いたことを文面で伝える。
+          const aiInputText = text
+            ? (type === "image" ? `${text}\n\n（※このアプリのAIは画像の中身を読み取れません）` : text)
+            : type === "image"
+              ? "（写真を送りました。このアプリのAIは写真の中身を読み取れないので、写っているものをことばで教えてもらえますか？）"
+              : type === "stamp"
+                ? "（スタンプを送りました）"
+                : "";
+          if (!aiInputText) return;
           // 返答生成は lib/ai-reply.js に集約:
-          //  - GPT-OSS 20B → Llama 3.2 3B の自動フォールバック
+          //  - GPT-OSS 20B → Llama 3.3 70B → Llama 3.2 3B の順にフォールバック
           //  - 会話がいっぱい(409)なら新しい会話で自動復帰（以前は永久に失敗していた）
           //  - 失敗理由は日本語でチャットに出す（成功を装う定型文は出さない）
           const aiResult = await generateAiReply({
             authHeader,
-            message: text,
+            message: aiInputText,
             conversationId: chatData.aiConversationId || null,
           });
           if (aiResult.conversationId && aiResult.conversationId !== chatData.aiConversationId) {
+            // インデックス（メモリ）も同時に更新する。ここを忘れると次の発言で
+            // 同じ会話IDを渡せず、毎回「初対面」の会話になって話の流れを忘れる。
+            chatData.aiConversationId = aiResult.conversationId;
+            applyChatDocument(chatId, { aiConversationId: aiResult.conversationId });
             await chatRef.update({ aiConversationId: aiResult.conversationId }).catch(() => {});
           }
           const aiText = aiResult.text || aiErrorText(aiResult.error);
@@ -4209,13 +4226,19 @@ app.use('/api/ai', (req, res, next) => {
 
   const targetUrl = 'https://myyajuu-ai-worker.harumei-260329.workers.dev' + req.url;
   try {
+    // ⚠ ここで content-length をそのまま渡すと、本文をJSON.stringifyし直した長さと
+    //    ずれて fetch が即失敗する（「AIにつながらない」の原因になる）。
+    //    接続まわりのヘッダは転送せず、Node側で組み立てさせる。
+    const SKIP_HEADERS = new Set(['host', 'content-length', 'connection', 'keep-alive', 'transfer-encoding', 'accept-encoding', 'upgrade', 'te', 'trailer', 'proxy-connection']);
     const fetchHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
-      if (k.toLowerCase() !== 'host') fetchHeaders[k] = v;
+      if (!SKIP_HEADERS.has(k.toLowerCase())) fetchHeaders[k] = v;
     }
     const fetchOpts = {
       method: req.method,
-      headers: fetchHeaders
+      headers: fetchHeaders,
+      // 返事が返らないまま画面が固まらないように上限を置く（AIの長文生成を待てる90秒）
+      signal: AbortSignal.timeout(90000)
     };
     if (['POST', 'PUT', 'PATCH'].includes(req.method)) {
       fetchOpts.body = typeof req.body === 'object' ? JSON.stringify(req.body) : req.body;
@@ -4233,7 +4256,11 @@ app.use('/api/ai', (req, res, next) => {
     return res.send(Buffer.from(data));
   } catch (err) {
     console.error('AI Proxy Error:', err);
-    return res.status(502).json({ error: 'proxy_error', message: err.message });
+    const timedOut = err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    return res.status(502).json({
+      error: timedOut ? 'ai_timeout' : 'proxy_error',
+      message: timedOut ? 'AIの返事が時間内に返ってきませんでした。' : err.message
+    });
   }
 });
 
