@@ -177,6 +177,24 @@
     }
   }
 
+  // 直接読めないサイトは、mokori01 の /api/probe に「かわりに確認」してもらう
+  // （mokori01 が落ちているときは到達確認だけにフォールバック）
+  async function probeSmart(url, opts = {}) {
+    const direct = await probe(url, { ...opts, mode: "cors" });
+    if (direct.status !== 0) return { ...direct, via: "direct" };
+    // CORSで読めない → 自前のプローブ経由
+    try {
+      const q = encodeURIComponent(url);
+      const via = await probe(B.mokori + "/api/probe?url=" + q, { json: true, timeout: 25000 });
+      if (via.ok && via.body && typeof via.body.status !== "undefined") {
+        return { ok: via.body.ok, status: via.body.status, ms: via.body.ms, body: null, via: "probe" };
+      }
+    } catch (_) {}
+    // それもだめなら到達確認（opaque）
+    const reach = await probe(url, { ...opts, mode: "no-cors" });
+    return { ...reach, via: "reach" };
+  }
+
   function lampOf(r, kind) {
     if (!r) return "gray";
     if (r.status === 0) return "red";
@@ -322,7 +340,7 @@
   // ---------- 行 ----------
   function rowFor(id, name, sub, r, link, extra) {
     const lamp = r ? r.lamp : "gray";
-    const statusText = !r ? "未確認" : r.status === 0 ? "応答なし" : "HTTP " + r.status;
+    const statusText = !r ? "未確認" : r.status === 0 ? "応答なし" : "HTTP " + r.status + (r.via === "probe" ? "（代理確認）" : r.via === "reach" ? "（到達確認）" : "");
     const ms = r ? r.ms + " ms" : "-";
     const div = document.createElement("div");
     div.className = "row";
@@ -414,13 +432,13 @@
     const tasks = [
       probe(B.mokori + "/api/health", { json: true, timeout: 30000 }),
       probe(B.mokori + "/api/config", { json: true, timeout: 15000 }),
-      probe(B.myyajuu, { mode: "no-cors", timeout: 15000 }),
-      probe(B.usa, { mode: "no-cors", timeout: 15000 }),
-      probe(B.filterexit, { mode: "no-cors", timeout: 20000 }),
+      probeSmart(B.myyajuu, { timeout: 15000 }),
+      probeSmart(B.usa, { timeout: 15000 }),
+      probeSmart(B.filterexit, { timeout: 20000 }),
       probe(B.worker + "/", { json: true, timeout: 12000 }),
-      probe(B.quizRender, { mode: "no-cors", timeout: 12000 }),
-      probe(B.quizPages, { mode: "no-cors", timeout: 12000 }),
-      probe(B.kita, { mode: "no-cors", timeout: 12000 })
+      probeSmart(B.quizRender, { timeout: 15000 }),
+      probeSmart(B.quizPages, { timeout: 15000 }),
+      probeSmart(B.kita, { timeout: 15000 })
     ];
     const [h, c, myy, usa, fle, wk, qr, qp, kt] = await Promise.all(tasks);
 

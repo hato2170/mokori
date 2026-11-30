@@ -1120,6 +1120,44 @@ function allowStatusCors(req, res) {
 }
 
 app.options("/api/health", (req, res) => { allowStatusCors(req, res); res.status(204).end(); });
+// ステータスページ用の「かわりに確認」エンドポイント
+//   ブラウザから直接読めないサイト（CORS非対応のStatic Siteなど）を、
+//   サーバー側から取得して状態と応答時間だけ返す。社内の既知ホストだけ許可。
+const PROBE_ALLOWED_HOSTS = [
+  "mokori01.onrender.com", "myyajuu01.onrender.com", "usa-1192.onrender.com",
+  "filterexit.onrender.com", "myyajuu-ai-worker.harumei-260329.workers.dev",
+  "radiation-quiz.onrender.com", "radiation-quiz.pages.dev",
+  "future-kitasato-ai-gemini.onrender.com", "mokori.onrender.com"
+];
+
+app.get("/api/probe", async (req, res) => {
+  allowStatusCors(req, res);
+  let target;
+  try {
+    target = new URL(String(req.query.url || ""));
+  } catch (_) {
+    return res.status(400).json({ error: "url が不正です。" });
+  }
+  if (!/^https?:$/.test(target.protocol) || !PROBE_ALLOWED_HOSTS.includes(target.hostname)) {
+    return res.status(403).json({ error: "このホストは確認できません。" });
+  }
+  const t0 = Date.now();
+  try {
+    const r = await fetch(target.href, {
+      method: "GET",
+      redirect: "follow",
+      headers: { "User-Agent": "mokori-status-probe/1.0" },
+      signal: AbortSignal.timeout(20000)
+    });
+    // 本文は読まずに捨てる（通信量を増やさない）
+    try { await r.arrayBuffer(); } catch (_) {}
+    return res.json({ ok: r.ok, status: r.status, ms: Date.now() - t0 });
+  } catch (e) {
+    return res.json({ ok: false, status: 0, ms: Date.now() - t0, error: String(e.name || e.message || "error") });
+  }
+});
+
+
 
 app.get("/api/health", (req, res) => {
   allowStatusCors(req, res);
