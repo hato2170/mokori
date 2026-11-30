@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#faf9f6">
+<title>mokori 管理</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; padding: 14px 14px 60px;
+    background: #faf9f6; color: #34342f;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+    font-size: 14px; line-height: 1.55;
+  }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  header .goat { font-size: 26px; }
+  header h1 { font-size: 19px; margin: 0; font-weight: 700; letter-spacing: .5px; }
+  header .sub { font-size: 11.5px; color: #99968d; }
+  .card {
+    background: #fff; border: 1px solid #eeece5; border-radius: 16px;
+    padding: 14px; margin-bottom: 12px;
+  }
+  .card h2 { font-size: 14.5px; margin: 0 0 10px; font-weight: 700; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid #f4f2ec; }
+  .row:first-of-type { border-top: 0; }
+  .row .label { font-size: 13px; }
+  .row .hint { font-size: 11px; color: #a09d94; }
+  .switch { position: relative; width: 46px; height: 27px; flex: 0 0 auto; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span {
+    position: absolute; inset: 0; border-radius: 999px; background: #ddd9ce;
+    transition: .15s; cursor: pointer;
+  }
+  .switch span::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 21px; height: 21px;
+    border-radius: 50%; background: #fff; transition: .15s;
+  }
+  .switch input:checked + span { background: #424239; }
+  .switch input:checked + span::after { transform: translateX(19px); }
+  input[type="number"], input[type="text"] {
+    width: 100%; padding: 9px 11px; border: 1px solid #e7e5dd; border-radius: 10px;
+    font-size: 14px; background: #fff;
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 9px 14px; border: 0; border-radius: 11px;
+    background: #424239; color: #fff; font-size: 13px; cursor: pointer;
+  }
+  .btn.small { padding: 6px 11px; font-size: 12px; border-radius: 9px; }
+  .btn.ghost { background: #f2f0e8; color: #34342f; }
+  .btn.danger { background: #b91c1c; }
+  .btn:disabled { opacity: .5; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stat { font-size: 12px; color: #7a776e; }
+  .stat b { display: block; font-size: 17px; color: #34342f; }
+  .user-row { display: flex; align-items: center; gap: 9px; padding: 8px 0; border-top: 1px solid #f4f2ec; }
+  .user-row:first-child { border-top: 0; }
+  .user-row .name { flex: 1; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag { font-size: 10.5px; padding: 2px 7px; border-radius: 999px; background: #f2f0e8; color: #7a776e; }
+  .tag.admin { background: #fef3c7; color: #92400e; }
+  .tag.banned { background: #fee2e2; color: #b91c1c; }
+  #toast {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
+    background: rgba(40,40,36,.94); color: #fff; padding: 10px 16px; border-radius: 12px;
+    font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 88vw;
+    text-align: center; z-index: 50;
+  }
+  #toast.show { opacity: 1; }
+  .muted { color: #a09d94; font-size: 12px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <span class="goat">🐐</span>
+  <div>
+    <h1>mokori 管理</h1>
+    <div class="sub" id="whoami">確認中…</div>
+  </div>
+</header>
+
+<div id="gate" class="card hidden">
+  <h2>管理者のみ使えます</h2>
+  <p class="muted" id="gateText">このページは「かも」または管理者としてログインしているアカウントだけが使えます。</p>
+  <button class="btn" onclick="location.href='/'">ログイン画面へ</button>
+  <button class="btn ghost" onclick="location.href='/chat.html'">トークに戻る</button>
+</div>
+
+<main id="app" class="hidden">
+  <div class="card">
+    <h2>稼働状況</h2>
+    <div class="grid2">
+      <div class="stat">DB<b id="stDb">-</b></div>
+      <div class="stat">起動から<b id="stUp">-</b></div>
+      <div class="stat">通話中<b id="stCalls">-</b></div>
+      <div class="stat">ゲームルーム<b id="stRooms">-</b></div>
+    </div>
+    <div class="row" style="margin-top:6px;">
+      <span class="hint" id="stDetail"></span>
+      <button class="btn small ghost" id="refreshBtn">更新</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>サービス設定（すぐ反映）</h2>
+    <div class="row"><div><div class="label">新規登録を受け付ける</div><div class="hint">OFFにすると新規登録だけ停止（既存はログイン可）</div></div>
+      <label class="switch"><input type="checkbox" data-setting="registrationOpen"><span></span></label></div>
+    <div class="row"><div><div class="label">メンテナンスモード</div><div class="hint">ONの間はメッセージ送信を止める</div></div>
+      <label class="switch"><input type="checkbox" data-setting="maintenance"><span></span></label></div>
+    <div class="row"><div><div class="label">全員グループへの投稿</div><div class="hint">OFFで全員グループだけ書き込み禁止</div></div>
+      <label class="switch"><input type="checkbox" data-setting="allMembersPostingEnabled"><span></span></label></div>
+    <div class="row"><div><div class="label">AIアシスタント</div><div class="hint">OFFでAIの返信を停止</div></div>
+      <label class="switch"><input type="checkbox" data-setting="aiEnabled"><span></span></label></div>
+    <div class="row"><div><div class="label">ゲーム</div><div class="hint">OFFでゲームルーム参加を停止</div></div>
+      <label class="switch"><input type="checkbox" data-setting="gamesEnabled"><span></span></label></div>
+    <div class="row"><div><div class="label">メンテ中の表示文</div></div></div>
+    <input type="text" id="maintenanceMessage" placeholder="ただいまメンテナンス中です。">
+  </div>
+
+  <div class="card">
+    <h2>通話・鬼電対策</h2>
+    <div class="row"><div><div class="label">通話機能</div><div class="hint">OFFで発信・着信を停止</div></div>
+      <label class="switch"><input type="checkbox" data-setting="callFeatureEnabled"><span></span></label></div>
+    <div class="row"><div><div class="label">かけ直しまでの待ち時間</div><div class="hint">発信・終了のあと、次の発信まで待たせる秒数</div></div>
+      <input type="number" id="callCooldownSec" min="0" max="3600" style="width:110px;"></div>
+    <div class="row"><div><div class="label">10分あたりの発信上限</div><div class="hint">同じ相手への連続発信の回数</div></div>
+      <input type="number" id="callMaxPer10Min" min="1" max="100" style="width:110px;"></div>
+    <div class="row"><span class="hint">いま通話中のものを通話終了できます（止まらない通話の緊急停止）</span></div>
+    <div id="callList"></div>
+  </div>
+
+  <div class="card">
+    <h2>ユーザー（BAN / 解除）</h2>
+    <input type="text" id="userSearch" placeholder="ユーザー名で検索">
+    <div id="userList" style="margin-top:10px;"><div class="muted">読み込み中…</div></div>
+  </div>
+
+  <div class="card">
+    <h2>ゲームルーム</h2>
+    <div id="roomList"><div class="muted">なし</div></div>
+    <div class="row" style="margin-top:8px;">
+      <span class="hint">詰まったルームを全部消す</span>
+      <button class="btn small danger" id="clearRoomsBtn">全ルーム削除</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>管理者の追加</h2>
+    <div class="hint" style="margin-bottom:6px;">ユーザー名をカンマ区切りで（「かも」は常に管理者）</div>
+    <input type="text" id="adminNames" placeholder="かも, hato2170">
+    <button class="btn small" id="saveAdminBtn" style="margin-top:8px;">保存</button>
+  </div>
+
+  <div class="card">
+    <h2>予備サーバー</h2>
+    <div class="hint" style="margin-bottom:6px;">アプリが自動で切り替える候補（1行1URL）</div>
+    <input type="text" id="mirrors" placeholder="https://mokori02.onrender.com">
+    <button class="btn small" id="saveMirrorsBtn" style="margin-top:8px;">保存</button>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script>
+  const firebaseConfig = {
+    apiKey: "AIzaSyAXv7r2M0q22JLa0s4XcpPomf-KW19CPPE",
+    authDomain: "mokori-by-riona-iwakami.firebaseapp.com",
+    projectId: "mokori-by-riona-iwakami",
+    storageBucket: "mokori-by-riona-iwakami.firebasestorage.app",
+    messagingSenderId: "78875890394",
+    appId: "1:78875890394:web:ee631706d895893ec10be3"
+  };
+  firebase.initializeApp(firebaseConfig);
+  const auth = firebase.auth();
+  let currentUser = null;
+  let summary = null;
+
+  function toast(text) {
+    const el = document.getElementById("toast");
+    el.textContent = text;
+    el.classList.add("show");
+    setTimeout(() => el.classList.remove("show"), 2200);
+  }
+
+  async function apiAdmin(path, options = {}) {
+    if (!currentUser) throw new Error("ログインしてください。");
+    const token = await currentUser.getIdToken();
+    const res = await fetch(path, {
+      ...options,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token,
+        ...(options.headers || {})
+      }
+    });
+    let data = null;
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      const err = new Error((data && data.error) || "失敗しました。");
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  function showGate(text) {
+    document.getElementById("gate").classList.remove("hidden");
+    document.getElementById("app").classList.add("hidden");
+    if (text) document.getElementById("gateText").textContent = text;
+  }
+
+  auth.onAuthStateChanged(async (user) => {
+    currentUser = user;
+    if (!user) {
+      let stored = "";
+      try { stored = localStorage.getItem("mokori_session") || ""; } catch (_) {}
+      if (stored) {
+        try {
+          const res = await fetch("/api/session/refresh", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ session: stored }),
+            cache: "no-store"
+          });
+          if (res.ok) {
+            const j = await res.json();
+            if (j.token) { await auth.signInWithCustomToken(j.token); return; }
+          }
+        } catch (_) {}
+      }
+      showGate();
+      return;
+    }
+    document.getElementById("whoami").textContent = (user.displayName || user.uid) + " としてログイン中";
+    await loadSummary();
+  });
+
+  async function loadSummary() {
+    try {
+      summary = await apiAdmin("/api/admin/summary");
+    } catch (e) {
+      if (e.status === 403 || e.status === 401) {
+        showGate(e.message || "管理者のみ使えます。");
+        return;
+      }
+      toast(e.message);
+      return;
+    }
+    document.getElementById("gate").classList.add("hidden");
+    document.getElementById("app").classList.remove("hidden");
+    renderSummary();
+  }
+
+  function renderSummary() {
+    const s = summary.settings || {};
+    const h = summary.health || {};
+    const c = summary.counts || {};
+    document.getElementById("stDb").textContent = h.degraded ? "混雑中" : (h.ok ? "正常" : "異常");
+    const up = Number(h.uptimeSec || 0);
+    document.getElementById("stUp").textContent = up > 3600 ? Math.floor(up / 3600) + "時間" : Math.floor(up / 60) + "分";
+    document.getElementById("stCalls").textContent = c.activeCalls || 0;
+    document.getElementById("stRooms").textContent = c.gameRooms || 0;
+    document.getElementById("stDetail").textContent =
+      "読取 " + ((h.counters && h.counters.reads) || 0) + " 回 / エラー " + ((h.counters && h.counters.errors) || 0) +
+      (h.reason ? " / " + h.reason : "");
+
+    document.querySelectorAll("[data-setting]").forEach((el) => {
+      const key = el.getAttribute("data-setting");
+      el.checked = s[key] !== false;
+    });
+    document.getElementById("maintenanceMessage").value = s.maintenanceMessage || "";
+    document.getElementById("callCooldownSec").value = Math.round(Number(s.callCooldownMs || 0) / 1000);
+    document.getElementById("callMaxPer10Min").value = s.callMaxPer10Min || 5;
+    document.getElementById("adminNames").value = (s.adminUsernames || []).join(", ");
+    document.getElementById("mirrors").value = (s.mirrors || []).join("\n");
+
+    // 通話中一覧
+    const callList = document.getElementById("callList");
+    callList.innerHTML = "";
+    (summary.calls || []).forEach((call) => {
+      const row = document.createElement("div");
+      row.className = "user-row";
+      row.innerHTML = '<span class="name">' + escapeHtml(call.callerName || "?") + '（' + escapeHtml(call.status) + '）</span>';
+      const btn = document.createElement("button");
+      btn.className = "btn small danger";
+      btn.textContent = "終了";
+      btn.addEventListener("click", async () => {
+        await apiAdmin("/api/admin/calls/end", { method: "POST", body: JSON.stringify({ chatId: call.chatId }) });
+        toast("通話を終了しました");
+        loadSummary();
+      });
+      row.appendChild(btn);
+      callList.appendChild(row);
+    });
+    if (!(summary.calls || []).length) callList.innerHTML = '<div class="muted">通話はありません</div>';
+
+    // ゲームルーム
+    const roomList = document.getElementById("roomList");
+    roomList.innerHTML = "";
+    (summary.rooms || []).forEach((room) => {
+      const row = document.createElement("div");
+      row.className = "user-row";
+      row.innerHTML = '<span class="name">' + escapeHtml(room.gameType || "?") + ' / ' + escapeHtml((room.players || []).join("・")) + '</span>';
+      const btn = document.createElement("button");
+      btn.className = "btn small ghost";
+      btn.textContent = "削除";
+      btn.addEventListener("click", async () => {
+        await apiAdmin("/api/admin/games/clear", { method: "POST", body: JSON.stringify({ roomId: room.id }) });
+        toast("削除しました");
+        loadSummary();
+      });
+      row.appendChild(btn);
+      roomList.appendChild(row);
+    });
+    if (!(summary.rooms || []).length) roomList.innerHTML = '<div class="muted">ルームはありません</div>';
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  // 設定の保存（トグル）
+  document.querySelectorAll("[data-setting]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      const key = el.getAttribute("data-setting");
+      const patch = {};
+      patch[key] = el.checked;
+      try {
+        await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify(patch) });
+        toast("保存しました：" + key);
+        loadSummary();
+      } catch (e) {
+        toast(e.message);
+        el.checked = !el.checked;
+      }
+    });
+  });
+
+  document.getElementById("maintenanceMessage").addEventListener("change", async (e) => {
+    try {
+      await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ maintenanceMessage: e.target.value }) });
+      toast("保存しました");
+    } catch (err) { toast(err.message); }
+  });
+
+  document.getElementById("callCooldownSec").addEventListener("change", async (e) => {
+    try {
+      await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ callCooldownMs: Number(e.target.value) * 1000 }) });
+      toast("待ち時間を " + e.target.value + "秒 にしました");
+    } catch (err) { toast(err.message); }
+  });
+
+  document.getElementById("callMaxPer10Min").addEventListener("change", async (e) => {
+    try {
+      await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ callMaxPer10Min: Number(e.target.value) }) });
+      toast("上限を " + e.target.value + "回 にしました");
+    } catch (err) { toast(err.message); }
+  });
+
+  document.getElementById("saveAdminBtn").addEventListener("click", async () => {
+    const names = document.getElementById("adminNames").value.split(",").map((s) => s.trim()).filter(Boolean);
+    try {
+      await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ adminUsernames: names }) });
+      toast("管理者を保存しました");
+    } catch (err) { toast(err.message); }
+  });
+
+  document.getElementById("saveMirrorsBtn").addEventListener("click", async () => {
+    const list = document.getElementById("mirrors").value.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+    try {
+      await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ mirrors: list }) });
+      toast("予備サーバーを保存しました");
+    } catch (err) { toast(err.message); }
+  });
+
+  document.getElementById("clearRoomsBtn").addEventListener("click", async () => {
+    try {
+      await apiAdmin("/api/admin/games/clear", { method: "POST", body: JSON.stringify({}) });
+      toast("全ルームを削除しました");
+      loadSummary();
+    } catch (err) { toast(err.message); }
+  });
+
+  document.getElementById("refreshBtn").addEventListener("click", () => loadSummary());
+
+  // ユーザー一覧
+  let userTimer = null;
+  async function loadUsers(q = "") {
+    const box = document.getElementById("userList");
+    box.innerHTML = '<div class="muted">読み込み中…</div>';
+    try {
+      const res = await apiAdmin("/api/admin/users?q=" + encodeURIComponent(q));
+      box.innerHTML = "";
+      (res.users || []).forEach((u) => {
+        const row = document.createElement("div");
+        row.className = "user-row";
+        const name = document.createElement("span");
+        name.className = "name";
+        name.textContent = u.username;
+        row.appendChild(name);
+        if (u.isAdmin) {
+          const t = document.createElement("span");
+          t.className = "tag admin";
+          t.textContent = "管理者";
+          row.appendChild(t);
+        }
+        if (u.banned) {
+          const t = document.createElement("span");
+          t.className = "tag banned";
+          t.textContent = "停止中";
+          row.appendChild(t);
+        }
+        const btn = document.createElement("button");
+        btn.className = "btn small " + (u.banned ? "ghost" : "danger");
+        btn.textContent = u.banned ? "解除" : "BAN";
+        btn.addEventListener("click", async () => {
+          try {
+            await apiAdmin("/api/admin/ban", { method: "POST", body: JSON.stringify({ uid: u.uid, banned: !u.banned }) });
+            toast(u.banned ? "利用停止を解除しました" : "利用停止にしました");
+            loadUsers(document.getElementById("userSearch").value.trim());
+          } catch (e) { toast(e.message); }
+        });
+        row.appendChild(btn);
+        box.appendChild(row);
+      });
+      if (!(res.users || []).length) box.innerHTML = '<div class="muted">該当なし</div>';
+    } catch (e) {
+      box.innerHTML = '<div class="muted">' + escapeHtml(e.message) + '</div>';
+    }
+  }
+
+  document.getElementById("userSearch").addEventListener("input", (e) => {
+    clearTimeout(userTimer);
+    const q = e.target.value.trim();
+    userTimer = setTimeout(() => loadUsers(q), 400);
+  });
+
+  // 管理者として確認できたらユーザー一覧も読み込む
+  const origRender = renderSummary;
+  renderSummary = function () {
+    origRender();
+    loadUsers(document.getElementById("userSearch").value.trim());
+  };
+</script>
+</body>
+</html>

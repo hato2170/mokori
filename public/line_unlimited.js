@@ -428,11 +428,60 @@
     } catch(e){}
   }
 
+  // 🚫 鬼電（連続発信）防止のUI側ガード
+  let callUiLockUntil = 0;
+  let callUiLockTimer = null;
+  function callLockRemainingSec() {
+    return Math.max(0, Math.ceil((callUiLockUntil - Date.now()) / 1000));
+  }
+  function setCallUiLock(sec) {
+    callUiLockUntil = Date.now() + sec * 1000;
+    const apply = () => {
+      const left = callLockRemainingSec();
+      document.querySelectorAll('[onclick*="startVoiceCall"]').forEach((b) => {
+        if (left > 0) {
+          b.disabled = true;
+          b.style.opacity = "0.45";
+          b.title = `連続発信できません（あと${left}秒）`;
+        } else {
+          b.disabled = false;
+          b.style.opacity = "";
+          b.title = "無料通話";
+        }
+      });
+    };
+    apply();
+    if (callUiLockTimer) clearInterval(callUiLockTimer);
+    callUiLockTimer = setInterval(() => {
+      apply();
+      if (callLockRemainingSec() <= 0) {
+        clearInterval(callUiLockTimer);
+        callUiLockTimer = null;
+      }
+    }, 1000);
+  }
+
+  function callToast(text) {
+    if (typeof window.showToast === "function") window.showToast(text, 3200);
+    else console.log(text);
+  }
+
   // 通話を開始する (発信)
   window.startVoiceCall = async function (isCam = false) {
     const chatId = window.activeChatId;
     if (!chatId) {
-      alert("通話を開始するトークを選択してください。");
+      callToast("通話を開始するトークを選択してください。");
+      return;
+    }
+
+    // すでに発信中・通話中なら何もしない（連打で何度も呼び出さない）
+    if (activeCallSession && activeCallSession.status && activeCallSession.status !== "ended") {
+      callToast("いま通話中です。終了してからかけ直してね。");
+      return;
+    }
+    const left = callLockRemainingSec();
+    if (left > 0) {
+      callToast(`かけ直しはあと${left}秒待ってね（連続発信はできません）`);
       return;
     }
 
@@ -469,7 +518,16 @@
       startCallWatcher(chatId, true);
     } catch (err) {
       stopRingtoneSound();
-      alert("通話の開始に失敗しました: " + err.message);
+      const msg = (err && err.message) || "通話の開始に失敗しました。";
+      const m = /あと(\d+)秒|(\d+)秒待って/.exec(msg);
+      const sec = m ? Number(m[1] || m[2]) : 0;
+      if (sec > 0) {
+        setCallUiLock(sec);
+        callToast(msg);
+      } else {
+        callToast(msg);
+      }
+      activeCallSession = null;
       window.endVoiceCall();
     }
   };
@@ -637,7 +695,13 @@
 
     if (notifyServer && window.activeChatId && activeCallSession) {
       try {
-        await window.api(`/api/calls/${window.activeChatId}/end`, { method: "POST" });
+        const ended = await window.api(`/api/calls/${window.activeChatId}/end`, { method: "POST" });
+        // 終了直後の「すぐかけ直し（鬼電）」をUIでも止める
+        const waitSec = ended && Number(ended.nextCallAllowedInSec);
+        if (waitSec > 0) {
+          setCallUiLock(waitSec);
+          callToast(`通話を終了しました。かけ直しはあと${waitSec}秒待ってね`);
+        }
       } catch(e){}
     }
     activeCallSession = null;

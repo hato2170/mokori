@@ -876,20 +876,56 @@ app.all("/api/system/cleanup-messages", requireLogin, async (req, res) => {
   return res.json(result);
 });
 
+// 👑 管理者の判定
+//   ・「かも」のアカウント（uid: uaqnYMGGkjbgXWMauTxcrUXUOX13）は管理者
+//   ・管理画面（settings/global）から adminUids / adminUsernames を追加できる
+const KAMO_ADMIN_UID = "uaqnYMGGkjbgXWMauTxcrUXUOX13";
+const DEFAULT_ADMIN_NAMES = ["かも", "hato2170"];
+
+function matchesAdminName(username, settings) {
+  const key = normalizeUsernameKey(String(username || ""));
+  if (!key) return false;
+  const names = [...DEFAULT_ADMIN_NAMES, ...((settings && settings.adminUsernames) || [])];
+  return names.some((n) => normalizeUsernameKey(String(n || "")) === key);
+}
+
 async function isUserAdmin(uid, userObj) {
   if (!uid) return false;
-  if (userObj && (userObj.admin === true || userObj.role === "admin")) return true;
-  if (userObj && userObj.username === "hato2170") return true;
+  const settings = await getAppSettings().catch(() => DEFAULT_SETTINGS);
+  const uids = [KAMO_ADMIN_UID, ...((settings && settings.adminUids) || [])];
+  if (uids.includes(uid)) return true;
+  if (userObj) {
+    if (userObj.admin === true || userObj.role === "admin" || userObj.isAdmin === true) return true;
+    if (matchesAdminName(userObj.username, settings)) return true;
+  }
   if (db) {
     try {
-      const uDoc = await db.collection("users").doc(uid).get();
+      const uDoc = await dbRead("users.admin", () => db.collection("users").doc(uid).get());
       if (uDoc.exists) {
-        const d = uDoc.data();
+        const d = uDoc.data() || {};
         if (d.role === "admin" || d.isAdmin === true) return true;
+        if (matchesAdminName(d.username, settings)) return true;
       }
     } catch (_) {}
   }
   return false;
+}
+
+async function requireAdmin(req, res, next) {
+  try {
+    const uid = req.user && req.user.uid;
+    if (!uid) return res.status(401).json({ error: "ログインしてください。" });
+    const settings = await getAppSettings();
+    if (Array.isArray(settings.bannedUids) && settings.bannedUids.includes(uid)) {
+      return res.status(403).json({ error: "このアカウントは利用停止中です。", banned: true });
+    }
+    const ok = await isUserAdmin(uid, null);
+    if (!ok) return res.status(403).json({ error: "管理者のみ使えます。" });
+    req.adminUid = uid;
+    next();
+  } catch (e) {
+    return res.status(500).json({ error: "権限の確認に失敗しました。" });
+  }
 }
 
 async function checkChatAccess(chatId, uid) {
@@ -918,10 +954,9 @@ const DEFAULT_SETTINGS = {
   maintenance: false,
   maintenanceMessage: "ただいまメンテナンス中です。少し待っててね。",
   callsEnabled: true,
-  ghostCallEnabled: true,
-  ghostCallMaxRing: 10,
-  ghostCallRingIntervalMs: 2000,
-  ghostCallCooldownMs: 30000,
+  callFeatureEnabled: true,
+  callCooldownMs: 30000,     // 発信・終了のあと、次の発信まで待つ秒数
+  callMaxPer10Min: 5,        // 10分あたりの発信上限（同じトーク相手ごと）
   allMembersPostingEnabled: true,
   aiEnabled: true,
   gamesEnabled: true,
@@ -1002,14 +1037,21 @@ app.get("/api/config", async (req, res) => {
 // 🌐 予備サーバーの案内（クライアントの自動切り替え用）
 //    環境変数 MOKORI_MIRRORS に「https://mokori02.onrender.com,https://xxx」のように
 //    カンマ区切りで予備サーバーを書いておくと、アプリが自動で切り替える。
-app.get("/api/instances", (req, res) => {
-  const mirrors = String(process.env.MOKORI_MIRRORS || "")
+app.get("/api/instances", async (req, res) => {
+  const fromEnv = String(process.env.MOKORI_MIRRORS || "")
     .split(",")
     .map((u) => u.trim().replace(/\/+$/, ""))
     .filter((u) => /^https?:\/\//.test(u));
+  let fromSettings = [];
+  try {
+    const st = await getAppSettings();
+    fromSettings = Array.isArray(st.mirrors) ? st.mirrors.map((u) => String(u).replace(/\/+$/, "")) : [];
+  } catch (_) {}
+  const mirrors = [...new Set([...fromEnv, ...fromSettings])];
   res.json({
     ok: true,
     self: "mokori",
+    stability: 2,
     mirrors,
     primary: String(process.env.MOKORI_PRIMARY || "").trim() || null,
     serverTime: Date.now()
@@ -2341,8 +2383,8 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
       readStatus: { [myUid]: admin.firestore.Timestamp.now() }
     });
 
-    // AIチャットへの投稿なら自動でAIが返答
-    if (chatId.startsWith("ai_") || chatData.isAi) {
+    // AIチャットへの投稿なら自動でAIが返答（管理画面でOFFにできる）
+    if ((chatId.startsWith("ai_") || chatData.isAi) && settings.aiEnabled !== false) {
       setTimeout(async () => {
         try {
           // 1. AIがユーザーのメッセージを既読にする (即時反映)
@@ -2459,6 +2501,12 @@ app.get("/api/games/rooms/:roomId", requireLogin, async (req, res) => {
 });
 
 app.post("/api/games/rooms/:roomId/join", requireLogin, async (req, res) => {
+  try {
+    const settings = await getAppSettings();
+    if (settings.gamesEnabled === false) {
+      return res.status(403).json({ error: "ゲームは管理者が停止しています。", gamesDisabled: true });
+    }
+  } catch (_) {}
   const myUid = req.user.uid;
   const username = String(req.body.username || req.user.username || "ユーザー").slice(0, 20);
   const gameType = String(req.body.gameType || "othello").slice(0, 30);
@@ -2562,11 +2610,61 @@ app.delete("/api/games/rooms/:roomId", requireLogin, async (req, res) => {
 // ----------------------------------------------------
 const activeCalls = new Map(); // chatId -> callObject
 
+// ====================================================
+// 🚫 鬼電（連続発信）防止
+//   ・発信した直後の再発信、終了直後のかけ直し、短時間の連打をサーバーで止める
+//   ・クールダウン秒数・10分あたりの上限は管理画面（settings/global）から変更できる
+// ====================================================
+const callStartHistory = new Map(); // `${uid}:${chatId}` -> [timestamps]
+const callEndedAt = new Map();      // `${uid}:${chatId}` -> 終了時刻
+const CALL_WINDOW_MS = 10 * 60 * 1000;
+
+function callSpamCheck(uid, chatId, settings) {
+  const key = `${uid}:${chatId}`;
+  const now = Date.now();
+  const list = (callStartHistory.get(key) || []).filter((t) => now - t < CALL_WINDOW_MS);
+  callStartHistory.set(key, list);
+
+  const cooldownMs = Math.max(0, Number(settings.callCooldownMs ?? 30000));
+  const lastStart = list.length ? list[list.length - 1] : 0;
+  const lastEnd = callEndedAt.get(key) || 0;
+  const last = Math.max(lastStart, lastEnd);
+  if (last && now - last < cooldownMs) {
+    return {
+      blocked: true,
+      retryAfterSec: Math.ceil((cooldownMs - (now - last)) / 1000),
+      reason: lastEnd > lastStart ? "ended" : "cooldown"
+    };
+  }
+  const maxPerWindow = Math.max(1, Number(settings.callMaxPer10Min ?? 5));
+  if (list.length >= maxPerWindow) {
+    return {
+      blocked: true,
+      retryAfterSec: Math.ceil((list[0] + CALL_WINDOW_MS - now) / 1000),
+      reason: "rate"
+    };
+  }
+  return { blocked: false };
+}
+
+function markCallStart(uid, chatId) {
+  const key = `${uid}:${chatId}`;
+  const now = Date.now();
+  const list = (callStartHistory.get(key) || []).filter((t) => now - t < CALL_WINDOW_MS);
+  list.push(now);
+  callStartHistory.set(key, list.slice(-30));
+}
+
 app.post("/api/calls/:chatId/start", requireLogin, async (req, res) => {
   const chatId = req.params.chatId;
   const myUid = req.user.uid;
 
   try {
+    const settings = await getAppSettings();
+    if (settings.callFeatureEnabled === false) {
+      return res.status(403).json({ error: "通話機能は管理者が停止しています。", callsDisabled: true });
+    }
+
     const userDoc = await db.collection("users").doc(myUid).get();
     const myUsername = userDoc.exists ? (userDoc.data().username || "ユーザー") : "ユーザー";
 
@@ -2585,6 +2683,20 @@ app.post("/api/calls/:chatId/start", requireLogin, async (req, res) => {
       }
       return res.json({ ok: true, call: existing, isNew: false });
     }
+
+    // 鬼電防止（同じ相手への連続発信・終了直後のかけ直しを止める）
+    const spam = callSpamCheck(myUid, chatId, settings);
+    if (spam.blocked) {
+      return res.status(429).json({
+        error: spam.reason === "rate"
+          ? `短時間に何度も発信できません。あと${spam.retryAfterSec}秒待ってね`
+          : `かけ直しは${spam.retryAfterSec}秒待ってからにしよう（連続発信はできません）`,
+        retryAfterSec: spam.retryAfterSec,
+        reason: spam.reason,
+        callBlocked: true
+      });
+    }
+    markCallStart(myUid, chatId);
 
     const callObj = {
       callId: "call_" + now + "_" + Math.random().toString(36).substring(2, 7),
@@ -2691,6 +2803,7 @@ app.post("/api/calls/:chatId/end", requireLogin, async (req, res) => {
   const now = Date.now();
   call.status = "ended";
   call.endedAt = now;
+  try { callEndedAt.set(`${myUid}:${chatId}`, now); } catch (_) {}
   const durationSec = call.connectedAt ? Math.floor((now - call.connectedAt) / 1000) : 0;
   const mins = String(Math.floor(durationSec / 60)).padStart(2, "0");
   const secs = String(durationSec % 60).padStart(2, "0");
@@ -2717,7 +2830,12 @@ app.post("/api/calls/:chatId/end", requireLogin, async (req, res) => {
     console.warn("Call end msg error:", e.message);
   }
 
-  return res.json({ ok: true, duration: durationStr });
+  const settings = await getAppSettings().catch(() => DEFAULT_SETTINGS);
+  return res.json({
+    ok: true,
+    duration: durationStr,
+    nextCallAllowedInSec: Math.max(0, Math.ceil(Number(settings.callCooldownMs ?? 30000) / 1000))
+  });
 });
 
 // 送信取り消し (LINEと同じ: 権限検証)
@@ -3180,6 +3298,7 @@ app.get("/api/users/me", requireLogin, async (req, res) => {
       return res.status(404).json({ error: "ユーザー情報が見つかりません。" });
     }
     const data = userDoc.data();
+    const isAdmin = await isUserAdmin(req.user.uid, data).catch(() => false);
     return res.json({
       user: {
         uid: req.user.uid,
@@ -3188,7 +3307,8 @@ app.get("/api/users/me", requireLogin, async (req, res) => {
         photoURL: data.photoURL || null,
         coverUrl: data.coverUrl || null,
         bgm: data.bgm || null,
-        bio: data.bio || ""
+        bio: data.bio || "",
+        isAdmin
       }
     });
   } catch (err) {
@@ -7794,6 +7914,162 @@ app.get("/api/tempmail/messages/:id", async (req, res) => {
 });
 
 // ====================================================
+// 👑 管理者API（管理画面 /admin.html）
+//   ・設定（新規登録・メンテ・通話・鬼電制限・AI・ゲーム・予備サーバー）
+//   ・ユーザー一覧とBAN／解除
+//   ・通話・ゲームルームの強制終了／削除
+//   すべて requireAdmin で権限を確認する（一般ユーザーは403）
+// ====================================================
+const ADMIN_SETTING_KEYS = [
+  "registrationOpen", "maintenance", "maintenanceMessage",
+  "callsEnabled", "callFeatureEnabled", "callCooldownMs", "callMaxPer10Min",
+  "allMembersPostingEnabled", "aiEnabled", "gamesEnabled",
+  "bannedUids", "adminUids", "adminUsernames", "mirrors"
+];
+
+app.get("/api/admin/summary", requireLogin, requireAdmin, async (req, res) => {
+  const settings = await getAppSettings(true);
+  const banned = Array.isArray(settings.bannedUids) ? settings.bannedUids : [];
+  res.json({
+    ok: true,
+    isAdmin: true,
+    settings: { ...settings, bannedUids: banned },
+    health: {
+      ok: dbHealth.ok,
+      degraded: isDbDegraded(),
+      reason: dbHealth.reason,
+      counters: dbHealth.counters,
+      uptimeSec: Math.round((Date.now() - dbHealth.startedAt) / 1000)
+    },
+    counts: {
+      activeCalls: activeCalls.size,
+      gameRooms: memoryGameRooms.size,
+      cachedChats: memoryChatMessages.size,
+      registeredUsers: (userNamesCache.map && userNamesCache.map.size) || 0
+    },
+    rooms: [...memoryGameRooms.entries()].slice(0, 30).map(([id, r]) => ({
+      id,
+      gameType: r.gameType,
+      status: r.status,
+      players: (r.players || []).map((p) => p.username),
+      updatedAt: r.updatedAt
+    })),
+    calls: [...activeCalls.entries()].map(([chatId, c]) => ({
+      chatId,
+      status: c.status,
+      callerName: c.callerName,
+      startedAt: c.startedAt,
+      participants: (c.participants || []).map((p) => p.username)
+    }))
+  });
+});
+
+app.post("/api/admin/settings", requireLogin, requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const patch = {};
+  for (const key of ADMIN_SETTING_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(body, key)) patch[key] = body[key];
+  }
+  if (Object.keys(patch).length === 0) {
+    return res.status(400).json({ error: "変更する項目がありません。" });
+  }
+  // 型のゆるい検証（事故防止）
+  if ("registrationOpen" in patch) patch.registrationOpen = patch.registrationOpen === true;
+  if ("maintenance" in patch) patch.maintenance = patch.maintenance === true;
+  if ("callFeatureEnabled" in patch) patch.callFeatureEnabled = patch.callFeatureEnabled === true;
+  if ("callsEnabled" in patch) patch.callsEnabled = patch.callsEnabled === true;
+  if ("aiEnabled" in patch) patch.aiEnabled = patch.aiEnabled === true;
+  if ("gamesEnabled" in patch) patch.gamesEnabled = patch.gamesEnabled === true;
+  if ("allMembersPostingEnabled" in patch) patch.allMembersPostingEnabled = patch.allMembersPostingEnabled === true;
+  if ("callCooldownMs" in patch) patch.callCooldownMs = Math.max(0, Math.min(3600000, Number(patch.callCooldownMs) || 0));
+  if ("callMaxPer10Min" in patch) patch.callMaxPer10Min = Math.max(1, Math.min(100, Number(patch.callMaxPer10Min) || 1));
+  if ("bannedUids" in patch) patch.bannedUids = Array.isArray(patch.bannedUids) ? [...new Set(patch.bannedUids.map(String))] : [];
+  if ("adminUids" in patch) patch.adminUids = Array.isArray(patch.adminUids) ? [...new Set(patch.adminUids.map(String))] : [];
+  if ("adminUsernames" in patch) patch.adminUsernames = Array.isArray(patch.adminUsernames) ? patch.adminUsernames.map(String) : [];
+  if ("mirrors" in patch) patch.mirrors = Array.isArray(patch.mirrors) ? patch.mirrors.map(String).filter((u) => /^https?:\/\//.test(u)) : [];
+
+  const next = await saveAppSettings(patch);
+  console.log(`[Admin] settings updated by ${req.adminUid}: ${Object.keys(patch).join(",")}`);
+  return res.json({ ok: true, settings: next });
+});
+
+app.get("/api/admin/users", requireLogin, requireAdmin, async (req, res) => {
+  if (!db) return res.status(503).json({ error: "データベースが利用できません。", dbBusy: true });
+  const q = String(req.query.q || "").trim().toLowerCase();
+  try {
+    const snap = await dbRead("admin.users", () => db.collection("users").get());
+    const settings = await getAppSettings();
+    const banned = Array.isArray(settings.bannedUids) ? settings.bannedUids : [];
+    const users = [];
+    snap.forEach((doc) => {
+      const d = doc.data() || {};
+      const name = String(d.username || "ユーザー");
+      if (q && !name.toLowerCase().includes(q)) return;
+      users.push({
+        uid: doc.id,
+        username: name,
+        banned: d.banned === true || banned.includes(doc.id),
+        isAdmin: doc.id === KAMO_ADMIN_UID || matchesAdminName(name, settings) || d.role === "admin",
+        createdAt: d.createdAt && d.createdAt.toMillis ? d.createdAt.toMillis() : null,
+        lastSeenAt: d.lastSeenAt && d.lastSeenAt.toMillis ? d.lastSeenAt.toMillis() : null
+      });
+    });
+    users.sort((a, b) => a.username.localeCompare(b.username, "ja"));
+    return res.json({ ok: true, users, total: users.length });
+  } catch (e) {
+    return res.status(500).json({ error: "ユーザー一覧の取得に失敗しました。", dbBusy: isDbDegraded() });
+  }
+});
+
+app.post("/api/admin/ban", requireLogin, requireAdmin, async (req, res) => {
+  const uid = String((req.body && req.body.uid) || "").trim();
+  const banned = (req.body && req.body.banned) === true;
+  if (!uid) return res.status(400).json({ error: "uid を指定してください。" });
+  if (uid === req.adminUid) return res.status(400).json({ error: "自分自身は停止できません。" });
+  try {
+    const settings = await getAppSettings();
+    const list = new Set(Array.isArray(settings.bannedUids) ? settings.bannedUids : []);
+    if (banned) list.add(uid); else list.delete(uid);
+    await saveAppSettings({ bannedUids: [...list] });
+    if (db) {
+      await dbWrite("admin.ban", () => db.collection("users").doc(uid).set({ banned }, { merge: true })).catch(() => {});
+    }
+    if (banned) {
+      // 通話中なら強制終了
+      for (const [chatId, call] of activeCalls.entries()) {
+        if ((call.participants || []).some((p) => p.uid === uid)) activeCalls.delete(chatId);
+      }
+    }
+    return res.json({ ok: true, uid, banned, bannedUids: [...list] });
+  } catch (e) {
+    return res.status(500).json({ error: "BANの変更に失敗しました。" });
+  }
+});
+
+// 強制的に通話を終了（鬼電・止まらない通話の緊急停止）
+app.post("/api/admin/calls/end", requireLogin, requireAdmin, async (req, res) => {
+  const chatId = String((req.body && req.body.chatId) || "");
+  if (chatId) {
+    activeCalls.delete(chatId);
+  } else {
+    activeCalls.clear();
+  }
+  return res.json({ ok: true, activeCalls: activeCalls.size });
+});
+
+// 壊れたゲームルームを削除（待合室の詰まり解消）
+app.post("/api/admin/games/clear", requireLogin, requireAdmin, async (req, res) => {
+  const roomId = String((req.body && req.body.roomId) || "");
+  if (roomId) {
+    memoryGameRooms.delete(roomId);
+    if (db) db.collection("game_rooms").doc(roomId).delete().catch(() => {});
+  } else {
+    memoryGameRooms.clear();
+  }
+  return res.json({ ok: true, gameRooms: memoryGameRooms.size });
+});
+
+// ====================================================
 // 🔁 プロキシ外へはみ出したパスの救済（最終段）
 // Worker内の /ttwid/check/、SPAの絶対パス、Instagramの /accounts/… など、
 // プロキシURLの中から出た相対・絶対パスは mokori の404になってしまう。
@@ -7802,7 +8078,7 @@ app.get("/api/tempmail/messages/:id", async (req, res) => {
 // ====================================================
 const SELF_PATH_PREFIXES = [
   "/api/", "/tensai-proxy", "/tube", "/music", "/instagram", "/tiktok", "/roblox",
-  "/mail.html", "/downloads", "/chat", "/sns", "/friends", "/ai", "/games",
+  "/mail.html", "/downloads", "/chat", "/sns", "/friends", "/ai", "/games", "/admin",
   "/paper", "/line", "/favicon", "/manifest", "/robots.txt", "/sw.js"
 ];
 

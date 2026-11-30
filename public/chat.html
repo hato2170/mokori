@@ -1078,6 +1078,7 @@
         <button class="icon-btn" id="newChatBtn" title="新しいトーク" style="font-size:20px; font-weight:bold;">＋</button>
         <button class="icon-btn" id="refreshAllBtn" title="更新" style="font-size:16px;">🔄</button>
         <button class="icon-btn" id="serverPickerBtn" title="接続サーバー" style="font-size:16px;">🌐</button>
+        <button class="icon-btn hidden" id="adminBtn" title="管理画面" onclick="location.href='/admin.html'" style="font-size:16px;">👑</button>
       </div>
     </div>
 
@@ -2213,6 +2214,14 @@
     startPolling();
     flushOutbox();
     showNetStatus("", "");
+    // 管理者ならヘッダーに👑を出す
+    try {
+      const me = await api("/api/users/me");
+      if (me && me.user && me.user.isAdmin) {
+        const b = document.getElementById("adminBtn");
+        if (b) b.classList.remove("hidden");
+      }
+    } catch (_) {}
   });
 
   // 起動時: 予備サーバー一覧と生存確認
