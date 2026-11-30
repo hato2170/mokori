@@ -1223,6 +1223,41 @@ app.get("/api/config", async (req, res) => {
   });
 });
 
+// 📢 緊急お知らせのフェイルオーバー
+//   mokori01 が落ちているあいだもお知らせを出せるように、mokori-admin が同じ内容を持っている。
+//   このページ（とアプリ）は同じドメインの /api/notice を読むだけでよい（CORSエラーを出さないため）。
+const ADMIN_NOTICE_BASE = (process.env.MOKORI_ADMIN_BASE || "https://mokori-admin.onrender.com").replace(/\/+$/, "");
+let adminNoticeCache = { at: 0, data: null };
+app.options("/api/notice", (req, res) => { allowStatusCors(req, res); res.status(204).end(); });
+app.get("/api/notice", async (req, res) => {
+  allowStatusCors(req, res);
+  res.setHeader("Cache-Control", "no-store");
+  if (adminNoticeCache.data && Date.now() - adminNoticeCache.at < 15000) {
+    return res.json(adminNoticeCache.data);
+  }
+  let out;
+  try {
+    const r = await fetch(ADMIN_NOTICE_BASE + "/api/notice", {
+      cache: "no-store",
+      headers: { "User-Agent": "mokori-notice-failover/1.0" },
+      signal: AbortSignal.timeout(2500)
+    });
+    const j = await r.json();
+    out = {
+      ok: true,
+      active: j.active === true,
+      level: j.level || "info",
+      message: String(j.message || ""),
+      updatedAt: j.updatedAt || null,
+      source: "mokori-admin"
+    };
+  } catch (e) {
+    out = { ok: false, active: false, level: "info", message: "", updatedAt: null, source: "mokori-admin", note: "mokori-admin にまだ届きません" };
+  }
+  adminNoticeCache = { at: Date.now(), data: out };
+  return res.json(out);
+});
+
 // 🌐 予備サーバーの案内（クライアントの自動切り替え用）
 //    環境変数 MOKORI_MIRRORS に「https://mokori02.onrender.com,https://xxx」のように
 //    カンマ区切りで予備サーバーを書いておくと、アプリが自動で切り替える。

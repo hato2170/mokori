@@ -14,7 +14,8 @@ const SHELL = [
   "/ai.css",
   "/games.js",
   "/lobby.js",
-  "/offline.html"
+  "/offline.html",
+  "/status.html"
 ];
 
 self.addEventListener("install", (event) => {

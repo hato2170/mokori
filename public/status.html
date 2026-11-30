@@ -174,10 +174,15 @@
     }
   }
 
-  // 予備サイトはCORS非対応 → サーバー側の /api/probe に「かわりに確認」してもらう
+  // 別ドメインのサイトはブラウザから直に読むとCORSで弾かれる（コンソールにエラーが残る）ため、
+  // 同じドメイン以外は最初からサーバー側の /api/probe に「かわりに確認」してもらう。
   async function probeSmart(url, opts = {}) {
-    const direct = await probe(url, { ...opts, mode: "cors" });
-    if (direct.status !== 0) return { ...direct, via: "direct" };
+    try {
+      if (new URL(url).origin === location.origin) {
+        const r = await probe(url, opts);
+        return { ...r, via: "direct" };
+      }
+    } catch (_) {}
     try {
       const q = encodeURIComponent(url);
       const via = await probe("/api/probe?url=" + q, { json: true, timeout: 25000 });
@@ -438,12 +443,19 @@
       probe("/api/health", { json: true, timeout: 30000 }),
       probe("/api/config", { json: true, timeout: 15000 }),
       probeSmart(B.filterexit, { timeout: 20000 }),
-      probe(B.admin + "/api/notice", { json: true, timeout: 10000 })
+      probe("/api/notice", { json: true, timeout: 12000 })
     ]);
 
     state.health = h.body || null;
     state.config = c.body || null;
     state.adminNotice = adm.body || null;
+    // もこり本体が落ちていて代理も読めないときは、mokori-admin を直接読む（失敗しても画面は止めない）
+    if (!adm.body && (h.status === 0 || adm.status === 0)) {
+      try {
+        const direct = await probe(B.admin + "/api/notice", { json: true, timeout: 8000, mode: "no-cors" });
+        if (direct.body) state.adminNotice = direct.body;
+      } catch (_) {}
+    }
 
     const mk = (r, kind) => ({ ...r, lamp: lampOf(r, kind) });
     state.services = {
