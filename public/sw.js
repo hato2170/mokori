@@ -4,7 +4,8 @@
      （アプリの画面をキャッシュしておき、通信できないときはそれを返す）
    ・API（/api/...）は絶対にキャッシュしない（古いメッセージを見せないため）
    ==================================================== */
-const VERSION = "mokori-sw-v4-2026-11-30";
+const VERSION = "mokori-sw-v5-2026-11-30";
+const ADMIN_NOTICE_URL = "https://mokori-admin.onrender.com/api/notice";
 const SHELL = [
   "/",
   "/chat.html",
@@ -64,6 +65,14 @@ self.addEventListener("fetch", (event) => {
         throw new Error("bad status " + res.status);
       } catch (_) {
         const cache = await caches.open(VERSION);
+        // もこりが落ちているとき用の緊急お知らせを取りに行く（取れたら次のオフライン表示で使う）
+        try {
+          const nc = new AbortController();
+          const nt = setTimeout(() => nc.abort(), 2500);
+          const nr = await fetch(ADMIN_NOTICE_URL, { cache: "no-store", signal: nc.signal });
+          clearTimeout(nt);
+          if (nr && nr.ok) cache.put("/__notice", nr.clone()).catch(() => {});
+        } catch (_) {}
         const cached = (await cache.match(req)) || (await cache.match("/chat.html")) || (await cache.match("/"));
         if (cached) return cached;
         const offline = await cache.match("/offline.html");

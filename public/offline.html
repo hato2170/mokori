@@ -39,6 +39,7 @@
     <div class="box" id="statusBox" style="display:none;">
       <b>📢 お知らせ</b>
       <span id="statusText"></span>
+      <div id="statusSrc" class="muted" style="margin-top:6px;"></div>
     </div>
 
     <button onclick="retryNow()">もう一度つなぐ</button>
@@ -50,11 +51,47 @@
       try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (_) { return fallback; }
     }
     // 最後に受け取ったお知らせをキャッシュから表示
+    function showNotice(text, srcLabel) {
+      if (!text) return;
+      document.getElementById("statusBox").style.display = "block";
+      document.getElementById("statusText").textContent = text;
+      document.getElementById("statusSrc").textContent = srcLabel || "";
+    }
+
     const cachedStatus = readJSON("mokori_status_cache", null);
     if (cachedStatus && cachedStatus.statusActive && cachedStatus.statusMessage) {
-      document.getElementById("statusBox").style.display = "block";
-      document.getElementById("statusText").textContent = cachedStatus.statusMessage;
+      showNotice(cachedStatus.statusMessage, "もこり本体が最後に配ったお知らせ");
     }
+
+    // もこりが落ちていても読める「緊急お知らせ」（mokori-admin）を先に読む
+    //   ※ 通信自体が死んでいる場合は、Service Worker が保存した最後の内容を出す
+    (async function () {
+      const ADMIN = "https://mokori-admin.onrender.com/api/notice";
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(ADMIN, { cache: "no-store", signal: controller.signal });
+        clearTimeout(timer);
+        if (res.ok) {
+          const j = await res.json();
+          if (j && j.active && j.message) {
+            showNotice(j.message, "mokori-admin（緊急）");
+            try { localStorage.setItem("mokori_admin_notice", JSON.stringify(j)); } catch (_) {}
+            return;
+          }
+        }
+      } catch (_) {}
+      try {
+        if (window.caches) {
+          const cache = await caches.open("mokori-sw-v4-2026-11-30");
+          const r = (await cache.match("/__notice")) || (await caches.match("/__notice"));
+          if (r) {
+            const j = await r.json();
+            if (j && j.active && j.message) showNotice(j.message, "mokori-admin（保存版）");
+          }
+        }
+      } catch (_) {}
+    })();
     const mirrors = readJSON("mokori_mirror_cache", []);
     if (mirrors && mirrors.length) {
       const btn = document.getElementById("mirrorBtn");

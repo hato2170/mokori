@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b1220">
-<title>システム稼働状況 | mokori / myyajuu</title>
+<title>mokori 稼働状況</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; background: #0b1220; color: #e6edf7; }
@@ -45,7 +45,7 @@
   .node-rect { fill: #13233c; stroke: #24405f; stroke-width: 1; }
   .node-label { fill: #e6edf7; font-size: 10.5px; font-weight: 700; }
   .node-sub { fill: #7f93ae; font-size: 8.6px; }
-  .layer-label { fill: #5b7291; font-size: 9px; font-weight: 700; letter-spacing: .6px; }
+  .layer-label { fill: #6c85a6; font-size: 9px; font-weight: 700; letter-spacing: .6px; }
   .link { stroke: #26405f; stroke-width: 1.2; fill: none; }
   .lamp { stroke: #0b1220; stroke-width: 1.5; }
 
@@ -70,7 +70,7 @@
   .gray { background: #48566b; color: #48566b; }
   a { color: #58a6ff; text-decoration: none; }
   .notice {
-    margin-top: 10px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px;
+    margin-top: 4px; padding: 10px 12px; border-radius: 12px; font-size: 12.5px;
     background: #1b2a1f; border: 1px solid #2c4a33; color: #b9e6c4;
   }
   .notice.warn { background: #2a2413; border-color: #4a3f1d; color: #f0d9a0; }
@@ -85,7 +85,7 @@
 
 <div class="topbar">
   <div>
-    <h1>🛰 システム稼働状況</h1>
+    <h1>🐐 mokori 稼働状況</h1>
     <div class="sub" id="updatedAt">読み込み中…</div>
   </div>
   <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
@@ -98,7 +98,7 @@
 
 <div id="summary">
   <div id="summaryTitle"><span class="spin"></span> 確認しています…</div>
-  <div id="summaryDetail">各サービスの HTTP ステータスと応答時間を測っています。</div>
+  <div id="summaryDetail">もこり本体と、もこりに関係するサーバー・DBの状態を測っています。</div>
   <div class="counts">
     <span class="chip"><i class="lamp-chip blue"></i>青 <b id="cntBlue">-</b></span>
     <span class="chip"><i class="lamp-chip yellow"></i>黄 <b id="cntYellow">-</b></span>
@@ -107,8 +107,8 @@
 </div>
 
 <div class="card">
-  <h2>システム構成図（色は現在の状態）</h2>
-  <svg id="topology" viewBox="0 0 360 604" role="img" aria-label="システム構成図"></svg>
+  <h2>mokori の構成図（色は現在の状態）</h2>
+  <svg id="topology" viewBox="0 0 360 430" role="img" aria-label="mokoriのシステム構成図"></svg>
   <div class="legend">
     <span><i class="lamp-chip blue"></i>青: 正常 (HTTP 200 / DB OK)</span>
     <span><i class="lamp-chip yellow"></i>黄: 起動中・混雑 (Cold Start / Degraded)</span>
@@ -121,43 +121,40 @@
   <div id="rows"></div>
 </div>
 
+<div class="card">
+  <h2>登録・メンテナンス</h2>
+  <div id="settingRows"></div>
+</div>
+
 <div class="card" id="noticeCard" style="display:none;">
-  <h2>管理者からのお知らせ</h2>
+  <h2>管理者からのお知らせ（全員へのバナー）</h2>
   <div id="noticeBody" class="notice">-</div>
+  <div class="sub" id="noticeSrc" style="margin-top:6px;"></div>
 </div>
 
 <div class="foot">
-  ・自動更新は30秒ごと。赤/黄の項目は5秒間隔で最大3回まで自動リトライします。<br>
-  ・このページは mokori01 が落ちていても表示できるよう、myyajuu01 / usa-1192 / mokori01 の status.html に同じものを置いています。<br>
-  ・CORS 非対応のサイト（Static Site など）は「到達できたか」で判定しています。
+  ・自動更新は30秒ごと。赤/黄の項目は表示のたびに再確認します。<br>
+  ・このページはもこり専用です（みゃーじゅう・北里・放射線クイズはここには出しません）。<br>
+  ・PageSpeed や CDN の状態ではなく、いまこのブラウザから実際に届いているかを測っています。
 </div>
 
 <script>
 (function () {
+  // このページは mokori01 自身が配信しているので、APIは同じドメインの相対パスで叩く
   const B = {
-    mokori: "https://mokori01.onrender.com",
-    myyajuu: "https://myyajuu01.onrender.com",
-    usa: "https://usa-1192.onrender.com",
+    mokori: "",
     filterexit: "https://filterexit.onrender.com",
-    worker: "https://myyajuu-ai-worker.harumei-260329.workers.dev",
-    quizRender: "https://radiation-quiz.onrender.com",
-    quizPages: "https://radiation-quiz.pages.dev",
-    kita: "https://future-kitasato-ai-gemini.onrender.com"
+    // もこりが落ちていても読める「緊急お知らせ」の置き場所
+    admin: "https://mokori-admin.onrender.com"
   };
 
-  const state = {
-    running: false,
-    services: {},
-    health: null,
-    config: null,
-    checkedAt: null
-  };
+  const state = { running: false, services: {}, health: null, config: null, adminNotice: null, checkedAt: null };
 
   // ---------- 計測 ----------
   async function probe(url, opts = {}) {
     const t0 = performance.now();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), opts.timeout || 12000);
+    const timer = setTimeout(() => controller.abort(), opts.timeout || 15000);
     try {
       const res = await fetch(url, {
         cache: "no-store",
@@ -177,20 +174,17 @@
     }
   }
 
-  // 直接読めないサイトは、mokori01 の /api/probe に「かわりに確認」してもらう
-  // （mokori01 が落ちているときは到達確認だけにフォールバック）
+  // 予備サイトはCORS非対応 → サーバー側の /api/probe に「かわりに確認」してもらう
   async function probeSmart(url, opts = {}) {
     const direct = await probe(url, { ...opts, mode: "cors" });
     if (direct.status !== 0) return { ...direct, via: "direct" };
-    // CORSで読めない → 自前のプローブ経由
     try {
       const q = encodeURIComponent(url);
-      const via = await probe(B.mokori + "/api/probe?url=" + q, { json: true, timeout: 25000 });
+      const via = await probe("/api/probe?url=" + q, { json: true, timeout: 25000 });
       if (via.ok && via.body && typeof via.body.status !== "undefined") {
         return { ok: via.body.ok, status: via.body.status, ms: via.body.ms, body: null, via: "probe" };
       }
     } catch (_) {}
-    // それもだめなら到達確認（opaque）
     const reach = await probe(url, { ...opts, mode: "no-cors" });
     return { ...reach, via: "reach" };
   }
@@ -201,44 +195,33 @@
     if (r.status >= 500) return "red";
     if (r.status === 429) return "yellow";
     if (!r.ok && r.status >= 400) return "red";
-    if (r.ms > 6000) return "yellow";           // Cold Start っぽい
-    if (kind === "mokori") {
-      if (r.body && r.body.dbDegraded) return "yellow";
-      if (r.body && r.body.dbOk === false) return "red";
+    if (r.ms > 6000) return "yellow";
+    if (kind === "mokori" && r.body) {
+      if (r.body.dbDegraded) return "yellow";
+      if (r.body.dbOk === false) return "red";
     }
-    if (r.opaque) return "blue";                 // 到達できた（判定は到達ベース）
     return "blue";
   }
 
-  // ---------- 構成図 ----------
+  // ---------- 構成図（mokoriと関係あるものだけ） ----------
   const NODES = [
-    { id: "client", x: 12, y: 26, w: 150, h: 44, label: "Client (iPhone / iPad)", sub: "Service Worker cache", link: null },
-    { id: "sw", x: 174, y: 26, w: 174, h: 44, label: "Service Worker", sub: "offline.html / cache", link: null },
+    { id: "client", x: 12, y: 26, w: 168, h: 44, label: "Client (iPhone / iPad)", sub: "Safari / ログイン", link: null },
+    { id: "sw", x: 188, y: 26, w: 160, h: 44, label: "Service Worker", sub: "offline.html / cache", link: null },
 
-    { id: "mokori", x: 12, y: 132, w: 168, h: 44, label: "mokori01", sub: "Render Web Service", link: B.mokori },
-    { id: "myyajuu", x: 188, y: 132, w: 160, h: 34, label: "myyajuu01", sub: "Static Site", link: B.myyajuu },
-    { id: "usa", x: 188, y: 172, w: 160, h: 34, label: "usa-1192", sub: "Static Site", link: B.usa },
-    { id: "filterexit", x: 12, y: 182, w: 168, h: 34, label: "filterexit", sub: "Node (避難先)", link: B.filterexit },
+    { id: "mokori", x: 12, y: 132, w: 168, h: 44, label: "mokori01", sub: "Render Web Service", link: B.mokori + "/" },
+    { id: "filterexit", x: 188, y: 132, w: 160, h: 44, label: "filterexit", sub: "予備API・避難先", link: B.filterexit },
 
-    { id: "quizr", x: 12, y: 240, w: 110, h: 34, label: "radiation-quiz", sub: "Render Static", link: B.quizRender },
-    { id: "quizp", x: 130, y: 240, w: 104, h: 34, label: "quiz.pages.dev", sub: "Cloudflare Pages", link: B.quizPages },
-    { id: "kita", x: 242, y: 240, w: 106, h: 34, label: "future-kitasato", sub: "Render", link: B.kita },
+    { id: "api", x: 12, y: 248, w: 168, h: 44, label: "mokori01 /api/*", sub: "REST / session / probe", link: B.mokori + "/api/health" },
+    { id: "settings", x: 188, y: 248, w: 160, h: 34, label: "登録・メンテ設定", sub: "/api/config", link: B.mokori + "/api/config" },
 
-    { id: "api", x: 12, y: 330, w: 168, h: 44, label: "mokori01 /api/*", sub: "REST / session", link: B.mokori + "/api/health" },
-    { id: "worker", x: 188, y: 330, w: 160, h: 44, label: "Cloudflare Worker", sub: "myyajuu-ai-worker", link: B.worker },
-
-    { id: "auth", x: 12, y: 432, w: 110, h: 44, label: "Firebase Auth", sub: "ID token", link: null },
-    { id: "fs", x: 130, y: 432, w: 110, h: 44, label: "Firestore", sub: "chat / game", link: null },
-    { id: "d1", x: 248, y: 432, w: 100, h: 44, label: "Cloudflare D1", sub: "AI usage", link: null }
+    { id: "auth", x: 12, y: 364, w: 110, h: 44, label: "Firebase Auth", sub: "ID token", link: null },
+    { id: "fs", x: 130, y: 364, w: 110, h: 44, label: "Firestore", sub: "chat / game", link: null }
   ];
 
-  // 縦に並んだノード同士だけを結ぶ（線が交差しないように）
   const LINKS = [
-    ["client", "mokori"], ["sw", "myyajuu"],
-    ["myyajuu", "usa"],
-    ["filterexit", "quizr"], ["filterexit", "quizp"], ["usa", "kita"],
-    ["mokori", "api"], ["api", "worker"],
-    ["api", "auth"], ["api", "fs"], ["worker", "d1"]
+    ["client", "mokori"], ["sw", "mokori"],
+    ["filterexit", "api"], ["mokori", "api"],
+    ["api", "auth"], ["api", "fs"]
   ];
 
   function svgEl(tag, attrs) {
@@ -246,30 +229,25 @@
     Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, v));
     return el;
   }
-
   function nodeCenter(n) { return { x: n.x + n.w / 2, y: n.y + n.h / 2 }; }
 
   function renderTopology() {
     const svg = document.getElementById("topology");
     svg.innerHTML = "";
 
-    // 層ラベル
     const layers = [
-      { y: 12, text: "① 端末 / CLIENT" },
-      { y: 118, text: "② フロント / MIRROR" },
-      { y: 226, text: "②' その他運用サイト" },
-      { y: 314, text: "③ API / AI 基盤" },
-      { y: 416, text: "④ データ基盤" }
+      { y: 14, text: "① 端末 / CLIENT" },
+      { y: 120, text: "② アプリ・予備 / APP" },
+      { y: 236, text: "③ API / 基盤" },
+      { y: 352, text: "④ データ / DATA" }
     ];
     layers.forEach((l) => {
-      const bg = svgEl("rect", { x: 2, y: l.y - 8, width: 132, height: 12, rx: 3, fill: "#0e1a2e" });
-      svg.appendChild(bg);
+      svg.appendChild(svgEl("rect", { x: 2, y: l.y - 9, width: 150, height: 12, rx: 3, fill: "#0e1a2e" }));
       const t = svgEl("text", { x: 6, y: l.y, class: "layer-label" });
       t.textContent = l.text;
       svg.appendChild(t);
     });
 
-    // 接続線（ノードより先に描く。縦線＋必要なときだけ折れ線）
     LINKS.forEach(([a, b]) => {
       const na = NODES.find((n) => n.id === a);
       const nb = NODES.find((n) => n.id === b);
@@ -288,11 +266,9 @@
       svg.appendChild(svgEl("path", { d, class: "link" }));
     });
 
-    // ノード
     NODES.forEach((n) => {
       const g = svgEl("g", { style: "cursor:" + (n.link ? "pointer" : "default") + ";" });
-      const rect = svgEl("rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 9, class: "node-rect" });
-      g.appendChild(rect);
+      g.appendChild(svgEl("rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 9, class: "node-rect" }));
 
       const label = svgEl("text", { x: n.x + 22, y: n.y + (n.h >= 40 ? 19 : 15), class: "node-label" });
       label.textContent = n.label;
@@ -307,9 +283,7 @@
       lamp.setAttribute("id", "lamp-" + n.id);
       g.appendChild(lamp);
 
-      if (n.link) {
-        g.addEventListener("click", () => window.open(n.link, "_blank", "noopener"));
-      }
+      if (n.link) g.addEventListener("click", () => window.open(n.link, "_blank", "noopener"));
       svg.appendChild(g);
     });
 
@@ -323,32 +297,32 @@
     el.setAttribute("fill", fill);
   }
 
+  function dbLamp() {
+    const s = state.services.mokori;
+    if (!s) return "gray";
+    if (!s.body) return s.lamp;
+    return s.body.dbDegraded ? "yellow" : (s.body.dbOk === false ? "red" : "blue");
+  }
+
   function updateLamps() {
     const s = state.services;
-    setLamp("mokori", s.mokori ? s.mokori.lamp : "gray");
-    setLamp("api", s.mokori ? s.mokori.lamp : "gray");
-    setLamp("myyajuu", s.myyajuu ? s.myyajuu.lamp : "gray");
-    setLamp("usa", s.usa ? s.usa.lamp : "gray");
-    setLamp("filterexit", s.filterexit ? s.filterexit.lamp : "gray");
-    setLamp("worker", s.worker ? s.worker.lamp : "gray");
-    setLamp("quizr", s.quizRender ? s.quizRender.lamp : "gray");
-    setLamp("quizp", s.quizPages ? s.quizPages.lamp : "gray");
-    setLamp("kita", s.kita ? s.kita.lamp : "gray");
-    const dbLamp = s.mokori && s.mokori.body
-      ? (s.mokori.body.dbDegraded ? "yellow" : s.mokori.body.dbOk === false ? "red" : "blue")
-      : (s.mokori ? s.mokori.lamp : "gray");
-    setLamp("auth", dbLamp);
-    setLamp("fs", dbLamp);
-    setLamp("d1", s.worker ? s.worker.lamp : "gray");
     setLamp("client", "blue");
     setLamp("sw", "blue");
+    setLamp("mokori", s.mokori ? s.mokori.lamp : "gray");
+    setLamp("api", s.mokori ? s.mokori.lamp : "gray");
+    setLamp("settings", s.config ? "blue" : (s.mokori ? s.mokori.lamp : "gray"));
+    setLamp("filterexit", s.filterexit ? s.filterexit.lamp : "gray");
+    setLamp("auth", dbLamp());
+    setLamp("fs", dbLamp());
   }
 
   // ---------- 行 ----------
-  function rowFor(id, name, sub, r, link, extra) {
+  function rowFor(name, sub, r, link, extra) {
     const lamp = r ? r.lamp : "gray";
-    const statusText = !r ? "未確認" : r.status === 0 ? "応答なし" : "HTTP " + r.status + (r.via === "probe" ? "（代理確認）" : r.via === "reach" ? "（到達確認）" : "");
-    const ms = r ? r.ms + " ms" : "-";
+    const statusText = !r ? "未確認"
+      : r.status === 0 ? "応答なし"
+      : r.text || ("HTTP " + r.status + (r.via === "probe" ? "（代理確認）" : r.via === "reach" ? "（到達確認）" : ""));
+    const ms = r ? (r.ms ? r.ms + " ms" : "-") : "-";
     const div = document.createElement("div");
     div.className = "row";
     div.innerHTML =
@@ -361,32 +335,39 @@
 
   function renderRows() {
     const box = document.getElementById("rows");
+    const sbox = document.getElementById("settingRows");
     box.innerHTML = "";
+    sbox.innerHTML = "";
     const s = state.services;
+    const h = s.mokori && s.mokori.body;
 
-    box.appendChild(rowFor("mokori", "もこり本体（mokori01）", "Render Web Service / api/health", s.mokori, B.mokori,
-      s.mokori && s.mokori.body ? ("登録: " + (s.mokori.body.registrationOpen ? "受付中" : "停止中") + " / メンテ: " + (s.mokori.body.maintenance ? "中" : "なし") + " / Uptime " + Math.round((s.mokori.body.uptimeSec || 0) / 60) + "分") : ""));
+    box.appendChild(rowFor("もこり本体（mokori01）", "Render Web Service / /api/health", s.mokori, B.mokori + "/",
+      h ? ("Uptime " + Math.round((h.uptimeSec || 0) / 60) + "分 / 版 " + (h.stability || "-")) : ""));
 
-    box.appendChild(rowFor("db", "メッセージ保存場所（Firestore）", "DB Reads/Writes / Quota", s.mokori && s.mokori.body ? {
-      lamp: s.mokori.body.dbDegraded ? "yellow" : (s.mokori.body.dbOk === false ? "red" : "blue"),
-      status: s.mokori.body.dbOk === false ? 503 : 200,
-      ms: s.mokori.ms
+    box.appendChild(rowFor("メッセージ保存（Firestore）", "DB Reads/Writes・エラー数・レイテンシ", h ? {
+      lamp: dbLamp(),
+      status: h.dbOk === false ? 503 : 200,
+      ms: s.mokori.ms,
+      text: h.dbOk === false ? "DB停止" : h.dbDegraded ? "DB混雑" : "DB OK"
     } : null, null,
-      s.mokori && s.mokori.body && s.mokori.body.counters ? ("Reads " + s.mokori.body.counters.reads + " / Writes " + s.mokori.body.counters.writes + " / Errors " + s.mokori.body.counters.errors) : ""));
+      h && h.counters ? ("Reads " + h.counters.reads + " / Writes " + h.counters.writes + " / Errors " + h.counters.errors) : ""));
 
-    box.appendChild(rowFor("auth", "ログイン管理（Firebase Auth）", "ID token 発行 / セッション復帰", s.mokori && s.mokori.body ? {
-      lamp: s.mokori.body.dbOk === false ? "red" : "blue",
+    box.appendChild(rowFor("ログイン管理（Firebase Auth）", "IDトークン発行 / セッション復帰", h ? {
+      lamp: h.firebaseConfigured === false ? "red" : "blue",
       status: 200,
-      ms: 0
+      ms: 0,
+      text: h.firebaseConfigured === false ? "未設定" : "OK"
     } : null, null, ""));
 
-    box.appendChild(rowFor("worker", "AIおしゃべり基盤（Cloudflare Worker）", "myyajuu-ai-worker / D1", s.worker, B.worker + "/"));
-    box.appendChild(rowFor("myyajuu", "みゃーじゅう（myyajuu01）", "Static Site", s.myyajuu, B.myyajuu));
-    box.appendChild(rowFor("usa", "予備ミラー（usa-1192）", "Static Site", s.usa, B.usa));
-    box.appendChild(rowFor("filterexit", "避難先（filterexit）", "Node Web Service", s.filterexit, B.filterexit));
-    box.appendChild(rowFor("quizRender", "放射線クイズ（Render）", "radiation-quiz.onrender.com", s.quizRender, B.quizRender));
-    box.appendChild(rowFor("quizPages", "放射線クイズ（Cloudflare Pages）", "radiation-quiz.pages.dev", s.quizPages, B.quizPages));
-    box.appendChild(rowFor("kita", "future-kitasato-ai-gemini", "Render", s.kita, B.kita));
+    box.appendChild(rowFor("予備API・避難先（filterexit）", "Node Web Service / 落ちたときの逃げ道", s.filterexit, B.filterexit));
+
+    sbox.appendChild(rowFor("新規登録", "この端末から見た受付状態", h ? {
+      lamp: "blue", status: 200, ms: 0, text: h.registrationOpen ? "受付中" : "停止中（管理者設定）"
+    } : null, null, ""));
+
+    sbox.appendChild(rowFor("メンテナンス", "メンテ中はログイン画面でお知らせ", h ? {
+      lamp: h.maintenance ? "yellow" : "blue", status: 200, ms: 0, text: h.maintenance ? "メンテ中" : "なし"
+    } : null, null, ""));
   }
 
   // ---------- サマリー ----------
@@ -402,66 +383,73 @@
     const title = document.getElementById("summaryTitle");
     const detail = document.getElementById("summaryDetail");
     if (red > 0) {
-      title.innerHTML = '<i class="lamp-chip red"></i> 🔴 止まっているサービスがあります（赤 ' + red + "件）";
-      detail.textContent = "赤のサービスは停止またはエラーの可能性があります。下の詳細を見てください。";
+      title.innerHTML = '<i class="lamp-chip red"></i> 🔴 止まっているものがあります（赤 ' + red + "件）";
+      detail.textContent = "赤は停止またはエラーの可能性です。下の詳細を見てください。";
     } else if (yellow > 0) {
       title.innerHTML = '<i class="lamp-chip yellow"></i> 🟡 起動待ち・混み合っています（黄 ' + yellow + "件）";
-      detail.textContent = "無料プランのスリープから復帰中か、DBが混み合っています。少し待つと自動で復帰します。";
+      detail.textContent = "無料プランのスリープ復帰中か、DBが混み合っています。少し待つと戻ります。";
     } else {
-      title.innerHTML = '<i class="lamp-chip blue"></i> ✅ すべてのサービスが正常に動いています';
-      detail.textContent = "全 " + blue + " 件が HTTP 200 / DB OK です。";
+      title.innerHTML = '<i class="lamp-chip blue"></i> ✅ もこりは正常に動いています';
+      detail.textContent = "本体・DB・ログイン・予備APIの全 " + blue + " 件が正常です。";
     }
   }
 
+  // お知らせは2か所から読む：
+  //   ① mokori01 /api/config（ふだんの全員バナー）
+  //   ② mokori-admin /api/notice（もこりが落ちているときの緊急お知らせ・フェイルオーバー）
   function renderNotice() {
     const card = document.getElementById("noticeCard");
     const body = document.getElementById("noticeBody");
     const cfg = state.config;
-    if (cfg && cfg.statusActive && cfg.statusMessage) {
-      card.style.display = "block";
-      body.textContent = "📢 " + cfg.statusMessage;
-      body.className = "notice" + (cfg.statusLevel === "warn" ? " warn" : "");
-      body.style.background = cfg.statusLevel === "down" ? "#2a1414" : "";
-      body.style.borderColor = cfg.statusLevel === "down" ? "#5a2323" : "";
-      body.style.color = cfg.statusLevel === "down" ? "#ffb4ab" : "";
-    } else {
+    const adm = state.adminNotice;
+    const fromConfig = cfg && cfg.statusActive && cfg.statusMessage
+      ? { message: cfg.statusMessage, level: cfg.statusLevel || "info", from: "もこり本体", at: cfg.statusUpdatedAt || 0 }
+      : null;
+    const fromAdmin = adm && adm.active && adm.message
+      ? { message: adm.message, level: adm.level || "info", from: "mokori-admin（緊急）", at: Date.parse(adm.updatedAt) || 0 }
+      : null;
+
+    let pick = fromConfig;
+    if (fromAdmin && (!fromConfig || fromAdmin.at >= fromConfig.at)) pick = fromAdmin;
+
+    if (!pick) {
       card.style.display = "none";
+      return;
     }
+    card.style.display = "block";
+    body.textContent = "📢 " + pick.message;
+    body.className = "notice" + (pick.level === "warn" ? " warn" : "");
+    body.style.background = pick.level === "down" ? "#2a1414" : "";
+    body.style.borderColor = pick.level === "down" ? "#5a2323" : "";
+    body.style.color = pick.level === "down" ? "#ffb4ab" : "";
+    const src = document.getElementById("noticeSrc");
+    if (src) src.textContent = "出どころ: " + pick.from + (pick.at ? "（" + new Date(pick.at).toLocaleString("ja-JP") + "）" : "");
   }
 
   // ---------- 実行 ----------
   async function checkAll() {
     if (state.running) return;
     state.running = true;
-    document.getElementById("refreshBtn").disabled = true;
-    document.getElementById("refreshBtn").textContent = "確認中…";
+    const btn = document.getElementById("refreshBtn");
+    btn.disabled = true;
+    btn.textContent = "確認中…";
 
-    const tasks = [
-      probe(B.mokori + "/api/health", { json: true, timeout: 30000 }),
-      probe(B.mokori + "/api/config", { json: true, timeout: 15000 }),
-      probeSmart(B.myyajuu, { timeout: 15000 }),
-      probeSmart(B.usa, { timeout: 15000 }),
+    const [h, c, fle, adm] = await Promise.all([
+      probe("/api/health", { json: true, timeout: 30000 }),
+      probe("/api/config", { json: true, timeout: 15000 }),
       probeSmart(B.filterexit, { timeout: 20000 }),
-      probe(B.worker + "/", { json: true, timeout: 12000 }),
-      probeSmart(B.quizRender, { timeout: 15000 }),
-      probeSmart(B.quizPages, { timeout: 15000 }),
-      probeSmart(B.kita, { timeout: 15000 })
-    ];
-    const [h, c, myy, usa, fle, wk, qr, qp, kt] = await Promise.all(tasks);
+      probe(B.admin + "/api/notice", { json: true, timeout: 10000 })
+    ]);
 
     state.health = h.body || null;
     state.config = c.body || null;
+    state.adminNotice = adm.body || null;
 
     const mk = (r, kind) => ({ ...r, lamp: lampOf(r, kind) });
     state.services = {
       mokori: mk(h, "mokori"),
-      myyajuu: mk(myy, "static"),
-      usa: mk(usa, "static"),
-      filterexit: mk(fle, "static"),
-      worker: mk(wk, "worker"),
-      quizRender: mk(qr, "static"),
-      quizPages: mk(qp, "static"),
-      kita: mk(kt, "static")
+      config: mk(c, "config"),
+      filterexit: mk(fle, "static")
     };
 
     renderTopology();
@@ -471,8 +459,8 @@
     state.checkedAt = new Date();
     document.getElementById("updatedAt").textContent =
       "最終チェック: " + state.checkedAt.toLocaleTimeString("ja-JP") + "（30秒ごとに自動更新）";
-    document.getElementById("refreshBtn").disabled = false;
-    document.getElementById("refreshBtn").textContent = "いま再チェック";
+    btn.disabled = false;
+    btn.textContent = "いま再チェック";
     state.running = false;
   }
 
