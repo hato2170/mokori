@@ -6327,7 +6327,7 @@ app.all("/api/proxy", async (req, res) => {
     window.location.href = toProxy(href);
   }, true);
 
-  // Neutralize Framebusting for Instagram, TikTok, and Cloud Roblox
+  // Neutralize Framebusting for Instagram and TikTok
   try {
     Object.defineProperty(window, 'top', { get: function() { return window; }, configurable: true });
     Object.defineProperty(window, 'parent', { get: function() { return window; }, configurable: true });
@@ -8527,7 +8527,7 @@ app.post("/api/admin/games/clear", requireLogin, requireAdmin, async (req, res) 
 // （すべてのルート定義の後に置き、mokori 本体のページ・APIを奪わないようにする）
 // ====================================================
 const SELF_PATH_PREFIXES = [
-  "/api/", "/tensai-proxy", "/tube", "/music", "/instagram", "/tiktok", "/roblox",
+  "/api/", "/tensai-proxy", "/tube", "/music", "/instagram", "/tiktok",
   "/mail.html", "/downloads", "/chat", "/sns", "/friends", "/ai", "/games", "/admin",
   "/paper", "/line", "/favicon", "/manifest", "/robots.txt", "/sw.js"
 ];
