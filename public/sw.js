@@ -1,0 +1,91 @@
+/* ====================================================
+   mokori Service Worker
+   ・mokori01 のURLのままでも、本体が落ちている間「画面」だけは開けるようにする
+     （アプリの画面をキャッシュしておき、通信できないときはそれを返す）
+   ・API（/api/...）は絶対にキャッシュしない（古いメッセージを見せないため）
+   ==================================================== */
+const VERSION = "mokori-sw-v3-2026-11-30";
+const SHELL = [
+  "/",
+  "/chat.html",
+  "/admin.html",
+  "/games.css",
+  "/ai.css",
+  "/games.js",
+  "/offline.html"
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(VERSION).then((cache) =>
+      Promise.all(
+        SHELL.map((url) =>
+          fetch(url, { cache: "reload" })
+            .then((res) => (res && res.ok ? cache.put(url, res.clone()) : null))
+            .catch(() => null)
+        )
+      )
+    ).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const req = event.request;
+  if (req.method !== "GET") return;
+
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  // API はキャッシュしない（常にネットワーク）
+  if (url.pathname.startsWith("/api/")) return;
+
+  // 画面遷移: ネットワーク優先（4秒で諦める）→ キャッシュ → オフライン案内
+  if (req.mode === "navigate") {
+    event.respondWith((async () => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 4000);
+        const res = await fetch(req, { signal: controller.signal });
+        clearTimeout(timer);
+        if (res && res.ok) {
+          const cache = await caches.open(VERSION);
+          cache.put(req, res.clone()).catch(() => {});
+          return res;
+        }
+        throw new Error("bad status " + res.status);
+      } catch (_) {
+        const cache = await caches.open(VERSION);
+        const cached = (await cache.match(req)) || (await cache.match("/chat.html")) || (await cache.match("/"));
+        if (cached) return cached;
+        const offline = await cache.match("/offline.html");
+        if (offline) return offline;
+        return new Response(
+          "<!doctype html><meta charset='utf-8'><body style='font-family:sans-serif;padding:24px'><h2>mokori は今つながりません</h2><p>少し待ってからもう一度開いてください。</p></body>",
+          { headers: { "Content-Type": "text/html; charset=utf-8" } }
+        );
+      }
+    })());
+    return;
+  }
+
+  // 静的ファイル: キャッシュ優先（更新はバックグラウンドで）
+  event.respondWith((async () => {
+    const cache = await caches.open(VERSION);
+    const cached = await cache.match(req);
+    const network = fetch(req)
+      .then((res) => {
+        if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
+        return res;
+      })
+      .catch(() => null);
+    return cached || (await network) || new Response("", { status: 504 });
+  })());
+});

@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#faf9f6">
+<title>mokori - 接続待ち</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    background: #faf9f6; color: #34342f;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+  }
+  .panel { width: 100%; max-width: 390px; text-align: center; }
+  .goat { font-size: 44px; }
+  h1 { font-size: 20px; margin: 10px 0 6px; font-weight: 700; }
+  .sub { color: #8a877e; font-size: 13.5px; line-height: 1.7; margin-bottom: 18px; }
+  .box {
+    background: #fff; border: 1px solid #eeece5; border-radius: 16px;
+    padding: 14px; font-size: 13px; line-height: 1.7; text-align: left; margin-bottom: 14px;
+  }
+  .box b { display: block; margin-bottom: 4px; }
+  button {
+    width: 100%; padding: 13px; border: 0; border-radius: 12px;
+    background: #424239; color: #fff; font-size: 14.5px; margin-bottom: 8px;
+  }
+  button.ghost { background: #f2f0e8; color: #34342f; }
+  a { color: #424239; }
+  .muted { color: #a09d94; font-size: 11.5px; margin-top: 14px; }
+</style>
+</head>
+<body>
+  <div class="panel">
+    <div class="goat">🐐</div>
+    <h1>いま mokori につながりません</h1>
+    <p class="sub">サーバーがお休み中か、通信が不安定なようです。<br>少し待つと自動でつながります。</p>
+
+    <div class="box" id="statusBox" style="display:none;">
+      <b>📢 お知らせ</b>
+      <span id="statusText"></span>
+    </div>
+
+    <button onclick="retryNow()">もう一度つなぐ</button>
+    <button class="ghost" id="mirrorBtn" style="display:none;">予備サーバーで開く</button>
+    <p class="muted">何度も失敗するときは、時間をおいてから開いてください。</p>
+  </div>
+  <script>
+    function readJSON(key, fallback) {
+      try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (_) { return fallback; }
+    }
+    // 最後に受け取ったお知らせをキャッシュから表示
+    const cachedStatus = readJSON("mokori_status_cache", null);
+    if (cachedStatus && cachedStatus.statusActive && cachedStatus.statusMessage) {
+      document.getElementById("statusBox").style.display = "block";
+      document.getElementById("statusText").textContent = cachedStatus.statusMessage;
+    }
+    const mirrors = readJSON("mokori_mirror_cache", []);
+    if (mirrors && mirrors.length) {
+      const btn = document.getElementById("mirrorBtn");
+      btn.style.display = "block";
+      btn.addEventListener("click", () => { location.href = mirrors[0]; });
+    }
+    function retryNow() { location.reload(); }
+    // つながったらすぐ戻す
+    (async function watch() {
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (res.ok) location.href = "/chat.html";
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>

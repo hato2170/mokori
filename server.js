@@ -302,7 +302,14 @@ function normalizeUsernameKey(value) {
 }
 
 function isReservedUsernameKey(key) {
-  return key === "." || key === ".." || /^__.*__$/.test(key);
+  // Firestore のドキュメントIDとして使えない値（/ を含む・制御文字・予約語）は
+  // .get() 自体が例外になるため、ログインでは「該当なし」として扱う
+  const k = String(key == null ? "" : key);
+  if (k === "." || k === "..") return true;
+  if (/^__.*__$/.test(k)) return true;
+  if (k.length === 0 || k.length > 200) return true;
+  if (/[\u0000-\u001f\u007f/]/.test(k)) return true;
+  return false;
 }
 
 // usernames 索引を「完全一致 → 正規化した名前」の順で引く
@@ -312,6 +319,17 @@ async function findUsernameDoc(rawUsername) {
   let doc = await db.collection("usernames").doc(exactKey).get();
   if (!doc.exists && normalizedKey !== exactKey) {
     doc = await db.collection("usernames").doc(normalizedKey).get();
+  }
+  if (!doc.exists) {
+    // 索引(usernames)が欠けていても users から見つけられるようにする（改名・移行の取りこぼし対策）
+    try {
+      const snap = await db.collection("users").where("username", "==", String(rawUsername == null ? "" : rawUsername).trim()).limit(1).get();
+      if (!snap.empty) return snap.docs[0];
+      if (normalizedKey !== exactKey) {
+        const snap2 = await db.collection("users").where("usernameLower", "==", normalizedKey).limit(1).get();
+        if (!snap2.empty) return snap2.docs[0];
+      }
+    } catch (_) {}
   }
   return doc;
 }
@@ -960,9 +978,14 @@ const DEFAULT_SETTINGS = {
   allMembersPostingEnabled: true,
   aiEnabled: true,
   gamesEnabled: true,
-  bannedUids: []
+  bannedUids: [],
+  // 📢 全員へのお知らせ（管理画面から設定）
+  statusActive: false,
+  statusMessage: "",
+  statusLevel: "info", // info | warn | down
+  statusUpdatedAt: 0
 };
-const SETTINGS_TTL_MS = 30 * 1000;
+const SETTINGS_TTL_MS = 120 * 1000;
 let appSettings = { data: { ...DEFAULT_SETTINGS }, at: 0 };
 
 async function getAppSettings(force = false) {
@@ -1030,6 +1053,11 @@ app.get("/api/config", async (req, res) => {
     maintenanceMessage: settings.maintenance ? settings.maintenanceMessage : "",
     callsEnabled: settings.callsEnabled !== false,
     dbDegraded: isDbDegraded(),
+    // 📢 全員へのお知らせ（画面のバナーに出す）
+    statusActive: settings.statusActive === true,
+    statusMessage: settings.statusActive ? String(settings.statusMessage || "") : "",
+    statusLevel: settings.statusLevel || "info",
+    statusUpdatedAt: settings.statusUpdatedAt || 0,
     serverTime: new Date().toISOString()
   });
 });
@@ -1195,13 +1223,15 @@ app.post("/api/login", async (req, res) => {
       });
     }
 
-    const uid = usernameDoc.data().uid;
+    // usernames 索引のドキュメントでも users ドキュメントでも受け付ける
+    const isUserDoc = usernameDoc.ref && usernameDoc.ref.parent && usernameDoc.ref.parent.id === "users";
+    const uid = isUserDoc ? usernameDoc.id : usernameDoc.data().uid;
     if (!uid) {
       return res.status(401).json({
         error: "このユーザー名は登録されていません。名前（ID）を変更した場合は、新しいユーザー名でログインしてください。"
       });
     }
-    const userDoc = await db.collection("users").doc(uid).get();
+    const userDoc = isUserDoc ? usernameDoc : await db.collection("users").doc(uid).get();
 
     if (!userDoc.exists) {
       return res.status(401).json({
@@ -1225,8 +1255,22 @@ app.post("/api/login", async (req, res) => {
       });
     }
 
-    const token = await auth.createCustomToken(uid);
     const loginName = userData.username || username;
+    // Firebase Auth 側の記録だけ欠けているアカウントは自動修復してからトークンを発行する
+    // （Firestoreにパスワード照合済みの情報があるので本人確認は済んでいる）
+    let token;
+    try {
+      token = await auth.createCustomToken(uid, { username: loginName });
+    } catch (authErr) {
+      const code = String((authErr && (authErr.code || authErr.message)) || "");
+      if (/user-not-found|USER_NOT_FOUND/i.test(code)) {
+        console.warn("[Login] Firebase Auth record missing, repairing:", uid);
+        await auth.createUser({ uid, displayName: loginName }).catch(() => {});
+        token = await auth.createCustomToken(uid, { username: loginName });
+      } else {
+        throw authErr;
+      }
+    }
     setCachedUserName(uid, loginName);
     res.json({
       token,
@@ -1235,9 +1279,13 @@ app.post("/api/login", async (req, res) => {
       banned: userData.banned === true
     });
   } catch (error) {
-    console.error("Login failed:", error.message);
+    const detail = String((error && (error.code || error.message)) || "");
+    console.error("Login failed:", detail);
+    noteDbFailure(error, "login");
     res.status(500).json({
-      error: "ログインに失敗しました。"
+      error: "ログインに失敗しました。" + (detail ? "（" + detail.slice(0, 80) + "）" : ""),
+      reason: detail.slice(0, 120),
+      retryable: true
     });
   }
 });
@@ -7924,7 +7972,8 @@ const ADMIN_SETTING_KEYS = [
   "registrationOpen", "maintenance", "maintenanceMessage",
   "callsEnabled", "callFeatureEnabled", "callCooldownMs", "callMaxPer10Min",
   "allMembersPostingEnabled", "aiEnabled", "gamesEnabled",
-  "bannedUids", "adminUids", "adminUsernames", "mirrors"
+  "bannedUids", "adminUids", "adminUsernames", "mirrors",
+  "statusActive", "statusMessage", "statusLevel"
 ];
 
 app.get("/api/admin/summary", requireLogin, requireAdmin, async (req, res) => {
@@ -7987,6 +8036,10 @@ app.post("/api/admin/settings", requireLogin, requireAdmin, async (req, res) => 
   if ("adminUids" in patch) patch.adminUids = Array.isArray(patch.adminUids) ? [...new Set(patch.adminUids.map(String))] : [];
   if ("adminUsernames" in patch) patch.adminUsernames = Array.isArray(patch.adminUsernames) ? patch.adminUsernames.map(String) : [];
   if ("mirrors" in patch) patch.mirrors = Array.isArray(patch.mirrors) ? patch.mirrors.map(String).filter((u) => /^https?:\/\//.test(u)) : [];
+  if ("statusActive" in patch) patch.statusActive = patch.statusActive === true;
+  if ("statusMessage" in patch) patch.statusMessage = String(patch.statusMessage || "").slice(0, 300);
+  if ("statusLevel" in patch) patch.statusLevel = ["info", "warn", "down"].includes(patch.statusLevel) ? patch.statusLevel : "info";
+  if ("statusActive" in patch || "statusMessage" in patch) patch.statusUpdatedAt = Date.now();
 
   const next = await saveAppSettings(patch);
   console.log(`[Admin] settings updated by ${req.adminUid}: ${Object.keys(patch).join(",")}`);

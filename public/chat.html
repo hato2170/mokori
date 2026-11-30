@@ -1046,6 +1046,7 @@
     #netStatus.show { transform: translateY(0); }
     #netStatus.good { background: #15803d; }
     #netStatus.bad { background: #b91c1c; }
+    #netStatus.info { background: #1d4ed8; }
     #netStatus .retry {
       pointer-events: auto;
       display: inline-block;
@@ -1900,16 +1901,33 @@
     try { if (v) localStorage.setItem(SESSION_STORE_KEY, v); else localStorage.removeItem(SESSION_STORE_KEY); } catch (_) {}
   }
 
+  let adminStatus = { active: false, message: "", level: "info" };
+  function applyAdminStatusBanner() {
+    if (netState && netState.text) return; // 通信の異常表示を優先
+    if (adminStatus.active && adminStatus.message) {
+      const kind = adminStatus.level === "down" ? "bad" : adminStatus.level === "warn" ? "" : "info";
+      drawNetStatus(kind, "📢 " + adminStatus.message);
+    } else {
+      drawNetStatus("", "");
+    }
+  }
   function showNetStatus(kind, text) {
+    netState = { kind, text, at: Date.now() };
+    if (!text) {
+      applyAdminStatusBanner();
+      return;
+    }
+    drawNetStatus(kind, text);
+  }
+  function drawNetStatus(kind, text) {
     const el = document.getElementById("netStatus");
     if (!el) return;
-    netState = { kind, text, at: Date.now() };
     if (!text) {
       el.className = "";
       el.textContent = "";
       return;
     }
-    el.className = "show " + (kind === "good" ? "good" : kind === "bad" ? "bad" : "");
+    el.className = "show " + (kind === "good" ? "good" : kind === "bad" ? "bad" : kind === "info" ? "info" : "");
     el.innerHTML = "";
     el.appendChild(document.createTextNode(text));
     if (kind === "bad") {
@@ -1961,6 +1979,9 @@
     } else {
       serverCandidates = list;
     }
+    try {
+      localStorage.setItem("mokori_mirror_cache", JSON.stringify(serverCandidates.filter(Boolean)));
+    } catch (_) {}
     activeServer = serverCandidates[0] || "";
 
     // 予備はバックグラウンドで生存＆世代を確認し、合わないものは候補から外す
@@ -2224,9 +2245,35 @@
     } catch (_) {}
   });
 
+  // 📢 全体お知らせ（管理画面から）とキャッシュ（オフラインでも表示できるように）
+  async function loadAppConfig() {
+    try {
+      const res = await fetch(resolveUrl("/api/config"), { cache: "no-store" });
+      if (!res.ok) return;
+      const cfg = await res.json();
+      adminStatus = {
+        active: cfg.statusActive === true,
+        message: String(cfg.statusMessage || ""),
+        level: cfg.statusLevel || "info"
+      };
+      try { localStorage.setItem("mokori_status_cache", JSON.stringify(cfg)); } catch (_) {}
+      if (cfg.dbDegraded && !adminStatus.active) {
+        showNetStatus("", "いまデータベースが混み合っています。送信は自動で再送されます。");
+      } else {
+        applyAdminStatusBanner();
+      }
+    } catch (_) {}
+  }
+
+  // Service Worker（本体が落ちていても画面を開けるように）
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
   // 起動時: 予備サーバー一覧と生存確認
   (async function bootConnectivity() {
     await loadServerCandidates();
+    loadAppConfig();
     try {
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 45000);
@@ -2285,6 +2332,9 @@
 
       // 送信待ちがあれば自動で送り直す
       if (pollTick % 2 === 0) flushOutbox();
+
+      // 全体お知らせ・DB状態は1分に1回だけ確認
+      if (pollTick % 20 === 0) loadAppConfig();
 
       // 着信チェック (毎秒〜2秒で通話着信を自動検知)
       if (window.checkIncomingCallSignal && activeChatId) {

@@ -111,6 +111,7 @@
 </head>
 <body>
   <main class="panel">
+    <div id="statusBanner" style="display:none;margin-bottom:14px;padding:11px 13px;border-radius:11px;background:#eef2ff;color:#1e3a8a;font-size:12.5px;line-height:1.6;"></div>
     <div class="goat">🐐</div>
     <h1>mokori</h1>
     <p class="subtitle">いつものみんなと、いつもの場所で。</p>
@@ -211,6 +212,17 @@
         if (config && config.registrationOpen === false) {
           showRegistrationClosed(config.registrationMessage);
         }
+        // 📢 全体お知らせ（管理画面から）を表示
+        try { localStorage.setItem("mokori_status_cache", JSON.stringify(config)); } catch (_) {}
+        if (config && config.statusActive && config.statusMessage) {
+          const b = document.getElementById("statusBanner");
+          if (b) {
+            b.style.display = "block";
+            b.textContent = "📢 " + config.statusMessage;
+            if (config.statusLevel === "warn") { b.style.background = "#fef3c7"; b.style.color = "#92400e"; }
+            if (config.statusLevel === "down") { b.style.background = "#fee2e2"; b.style.color = "#b91c1c"; }
+          }
+        }
       } catch (_) {
         // 設定が読めないときは通常表示のまま（送信時にサーバーが 403 で断る）
       }
@@ -249,6 +261,11 @@
     // セッション切れで戻された場合の案内
     if (location.search.includes("expired=1")) {
       message.textContent = "ログインの有効期限が切れました。もう一度ログインしてください。";
+    }
+
+    // 本体が落ちていても画面を開けるように
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
     loginTab.addEventListener("click", () => setMode("login"));

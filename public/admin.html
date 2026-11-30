@@ -119,6 +119,21 @@
   </div>
 
   <div class="card">
+    <h2>📢 全員へのお知らせ</h2>
+    <div class="hint" style="margin-bottom:8px;">ONにすると、ログイン画面とトーク画面の上部にバナーで出ます（回復したらOFFに）。</div>
+    <div class="row"><div class="label">お知らせを表示する</div>
+      <label class="switch"><input type="checkbox" id="statusActive"><span></span></label></div>
+    <div class="row"><div class="label">種類</div>
+      <select id="statusLevel" style="padding:8px;border:1px solid #e7e5dd;border-radius:9px;font-size:13px;">
+        <option value="info">お知らせ（青）</option>
+        <option value="warn">注意（黄）</option>
+        <option value="down">停止中（赤）</option>
+      </select></div>
+    <input type="text" id="statusMessage" placeholder="例: いまメンテナンス中です（22:00-22:30）" style="margin-top:8px;">
+    <button class="btn small" id="saveStatusBtn" style="margin-top:8px;">保存して全員に表示</button>
+  </div>
+
+  <div class="card">
     <h2>通話・鬼電対策</h2>
     <div class="row"><div><div class="label">通話機能</div><div class="hint">OFFで発信・着信を停止</div></div>
       <label class="switch"><input type="checkbox" data-setting="callFeatureEnabled"><span></span></label></div>
@@ -275,6 +290,12 @@
     document.getElementById("maintenanceMessage").value = s.maintenanceMessage || "";
     document.getElementById("callCooldownSec").value = Math.round(Number(s.callCooldownMs || 0) / 1000);
     document.getElementById("callMaxPer10Min").value = s.callMaxPer10Min || 5;
+    const stActive = document.getElementById("statusActive");
+    if (stActive) {
+      stActive.checked = s.statusActive === true;
+      document.getElementById("statusLevel").value = s.statusLevel || "info";
+      document.getElementById("statusMessage").value = s.statusMessage || "";
+    }
     document.getElementById("adminNames").value = (s.adminUsernames || []).join(", ");
     document.getElementById("mirrors").value = (s.mirrors || []).join("\n");
 
@@ -358,6 +379,21 @@
     try {
       await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ callMaxPer10Min: Number(e.target.value) }) });
       toast("上限を " + e.target.value + "回 にしました");
+    } catch (err) { toast(err.message); }
+  });
+
+  document.getElementById("saveStatusBtn").addEventListener("click", async () => {
+    try {
+      await apiAdmin("/api/admin/settings", {
+        method: "POST",
+        body: JSON.stringify({
+          statusActive: document.getElementById("statusActive").checked,
+          statusLevel: document.getElementById("statusLevel").value,
+          statusMessage: document.getElementById("statusMessage").value
+        })
+      });
+      toast("お知らせを保存しました");
+      loadSummary();
     } catch (err) { toast(err.message); }
   });
 
