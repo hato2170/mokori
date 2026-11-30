@@ -2312,6 +2312,8 @@ app.post("/api/users/delete-account", requireLogin, async (req, res) => {
     await userRef.delete().catch(() => {});
     await auth.deleteUser(myUid).catch(() => {});
     invalidateUserNamesCache();
+    // 全員グループの名簿からも即座に外す（残骸を残さない）
+    await ensureAllMembersGroup().catch(() => {});
 
     return res.json({ ok: true });
   } catch (e) {
