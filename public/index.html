@@ -216,6 +216,41 @@
       }
     })();
 
+    // 🔁 端末にセッションが残っていれば、パスワードなしで自動ログイン（復帰）
+    (async function trySilentLogin() {
+      let stored = "";
+      try { stored = localStorage.getItem("mokori_session") || ""; } catch (_) {}
+      if (!stored) return;
+      try {
+        message.textContent = "前回のログインを復帰しています…";
+        const res = await fetch("/api/session/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session: stored }),
+          cache: "no-store"
+        });
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            try { localStorage.removeItem("mokori_session"); } catch (_) {}
+          }
+          message.textContent = "";
+          return;
+        }
+        const j = await res.json();
+        if (!j || !j.token) { message.textContent = ""; return; }
+        if (j.session) { try { localStorage.setItem("mokori_session", j.session); } catch (_) {} }
+        await auth.signInWithCustomToken(j.token);
+        window.location.href = "/chat.html";
+      } catch (_) {
+        message.textContent = "";
+      }
+    })();
+
+    // セッション切れで戻された場合の案内
+    if (location.search.includes("expired=1")) {
+      message.textContent = "ログインの有効期限が切れました。もう一度ログインしてください。";
+    }
+
     loginTab.addEventListener("click", () => setMode("login"));
     registerTab.addEventListener("click", () => setMode("register"));
 
@@ -253,6 +288,9 @@
           throw new Error(result.error || "処理に失敗しました。");
         }
 
+        try {
+          if (result.session) localStorage.setItem("mokori_session", result.session);
+        } catch (_) {}
         await auth.signInWithCustomToken(result.token);
 
       window.location.href = "/chat.html";

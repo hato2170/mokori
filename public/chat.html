@@ -1026,10 +1026,44 @@
         max-width: 250px;
       }
     }
+
+    /* 🌐 通信状態バナー（再接続中・送信待ち・DB混雑） */
+    #netStatus {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      z-index: 9999;
+      padding: 8px 12px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      text-align: center;
+      color: #fff;
+      background: #b45309;
+      box-shadow: 0 2px 8px rgba(0,0,0,.12);
+      transform: translateY(-120%);
+      transition: transform .2s ease;
+      pointer-events: none;
+    }
+    #netStatus.show { transform: translateY(0); }
+    #netStatus.good { background: #15803d; }
+    #netStatus.bad { background: #b91c1c; }
+    #netStatus .retry {
+      pointer-events: auto;
+      display: inline-block;
+      margin-left: 8px;
+      padding: 2px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255,255,255,.7);
+      background: rgba(255,255,255,.15);
+      color: #fff;
+      font-size: 12px;
+      cursor: pointer;
+    }
   </style>
 </head>
 <body>
 
+<!-- 🌐 通信状態バナー -->
+<div id="netStatus" role="status" aria-live="polite"></div>
 <div id="appContainer">
   <!-- 左側: サイドバー -->
   <aside id="sidebar">
@@ -1043,6 +1077,7 @@
         <button class="icon-btn" id="openThemeFontBtn" title="着せ替え・フォント・BGM設定" onclick="window.openThemeFontModal()" style="font-size:18px;">🎨</button>
         <button class="icon-btn" id="newChatBtn" title="新しいトーク" style="font-size:20px; font-weight:bold;">＋</button>
         <button class="icon-btn" id="refreshAllBtn" title="更新" style="font-size:16px;">🔄</button>
+        <button class="icon-btn" id="serverPickerBtn" title="接続サーバー" style="font-size:16px;">🌐</button>
       </div>
     </div>
 
@@ -1836,85 +1871,330 @@
   let replyingTo = null; // { messageId, text, senderName }
   let selectedMsgForMenu = null; // { messageId, senderUid, text, unsent }
 
-  // API 呼び出しヘルパー (通信タイムアウト防止・多重ロック・自動リフレッシュ・絶対フリーズ防止)
-  window.api = async function(path, options = {}) {
+  // ====================================================
+  // 🌐 通信の土台（自動フェイルオーバー・セッション復帰・変更なし検知）
+  //  ・サーバーがスリープから起きる途中や、一時的に落ちているときに
+  //    「読み込み中のまま何も起きない」状態を作らない。
+  //  ・予備サーバー（/api/instances で案内されるURL）があれば自動で切り替える。
+  //  ・IDトークンが切れても、端末に残した署名セッションから自動でログインし直す。
+  // ====================================================
+  const SERVER_PREF_KEY = "mokori_server_pref";
+  const SESSION_STORE_KEY = "mokori_session";
+  let serverCandidates = [""];
+  let activeServer = "";
+  const serverFailedAt = Object.create(null);
+  let netState = { kind: "", text: "", at: 0 };
+  let coldStartUntil = Date.now() + 45000; // 起動直後は復帰待ちを長めに許す
+
+  function readServerPref() {
+    try { return localStorage.getItem(SERVER_PREF_KEY) || "auto"; } catch (_) { return "auto"; }
+  }
+  function writeServerPref(v) {
+    try { localStorage.setItem(SERVER_PREF_KEY, v); } catch (_) {}
+  }
+  function getStoredSession() {
+    try { return localStorage.getItem(SESSION_STORE_KEY) || ""; } catch (_) { return ""; }
+  }
+  function setStoredSession(v) {
+    try { if (v) localStorage.setItem(SESSION_STORE_KEY, v); else localStorage.removeItem(SESSION_STORE_KEY); } catch (_) {}
+  }
+
+  function showNetStatus(kind, text) {
+    const el = document.getElementById("netStatus");
+    if (!el) return;
+    netState = { kind, text, at: Date.now() };
+    if (!text) {
+      el.className = "";
+      el.textContent = "";
+      return;
+    }
+    el.className = "show " + (kind === "good" ? "good" : kind === "bad" ? "bad" : "");
+    el.innerHTML = "";
+    el.appendChild(document.createTextNode(text));
+    if (kind === "bad") {
+      const b = document.createElement("button");
+      b.className = "retry";
+      b.textContent = "再試行";
+      b.addEventListener("click", () => { location.reload(); });
+      el.appendChild(b);
+    }
+  }
+
+  // 予備サーバーの一覧を取得（失敗しても本体だけで動く）
+  async function loadServerCandidates() {
+    const list = [""];
+    const pref = readServerPref();
+    try {
+      const res = await fetch("/api/instances", { cache: "no-store" });
+      if (res.ok) {
+        const j = await res.json();
+        (j.mirrors || []).forEach((u) => { if (!list.includes(u)) list.push(u); });
+      }
+    } catch (_) {}
+    if (pref && pref !== "auto" && !list.includes(pref)) list.push(pref);
+    if (pref && pref !== "auto") {
+      // 選んだサーバーを先頭に
+      serverCandidates = [pref, ...list.filter((u) => u !== pref)];
+    } else {
+      serverCandidates = list;
+    }
+    activeServer = serverCandidates[0] || "";
+  }
+
+  function resolveUrl(path) {
+    if (/^https?:\/\//.test(path)) return path;
+    return (activeServer || "") + path;
+  }
+
+  function pickNextServer() {
+    const now = Date.now();
+    for (const cand of serverCandidates) {
+      if (cand === activeServer) continue;
+      if (now - (serverFailedAt[cand] || 0) > 60 * 1000) {
+        activeServer = cand;
+        return true;
+      }
+    }
+    // 全部だめなら、いちばん失敗が古いものに戻す
+    let best = serverCandidates[0] || "";
+    let bestAt = Infinity;
+    for (const cand of serverCandidates) {
+      const at = serverFailedAt[cand] || 0;
+      if (at < bestAt) { bestAt = at; best = cand; }
+    }
+    if (best !== activeServer) { activeServer = best; return true; }
+    return false;
+  }
+
+  // 端末セッションからログインし直す（Firestore を使わないのでDB混雑時でも通る）
+  let sessionRecovering = null;
+  async function recoverSession() {
+    if (sessionRecovering) return sessionRecovering;
+    sessionRecovering = (async () => {
+      const stored = getStoredSession();
+      if (!stored) return false;
+      try {
+        const res = await fetch(resolveUrl("/api/session/refresh"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session: stored }),
+          cache: "no-store"
+        });
+        if (res.status === 403) {
+          showNetStatus("bad", "このアカウントは利用停止中です。");
+          return false;
+        }
+        if (!res.ok) return false;
+        const j = await res.json();
+        if (!j || !j.token) return false;
+        if (j.session) setStoredSession(j.session);
+        await auth.signInWithCustomToken(j.token);
+        showNetStatus("good", "ログインを復帰しました");
+        setTimeout(() => showNetStatus("", ""), 2500);
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        sessionRecovering = null;
+      }
+    })();
+    return sessionRecovering;
+  }
+
+  const etagStore = new Map(); // path -> etag
+
+  // API 呼び出しヘルパー（自動再接続・予備サーバー切替・セッション復帰・304対応）
+  window.api = async function (path, options = {}) {
     if (!currentUser) {
-      window.location.href = "/";
-      throw new Error("ログインしてください。");
+      const ok = await recoverSession();
+      if (!ok) {
+        window.location.href = "/?expired=1";
+        throw new Error("ログインしてください。");
+      }
     }
 
     let token = await currentUser.getIdToken();
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const isFirst = Date.now() < coldStartUntil;
+    const timeoutMs = isFirst ? 40000 : 15000;
+    const maxTries = Math.max(1, serverCandidates.length);
 
-    try {
-      let res = await fetch(path, {
-        ...options,
-        signal: controller.signal,
-        headers: {
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const headers = {
           "Content-Type": "application/json",
           "Authorization": "Bearer " + token,
           ...(options.headers || {})
-        }
-      });
-      clearTimeout(timeoutId);
+        };
+        const etag = etagStore.get(path);
+        if (etag && (!options.method || options.method === "GET")) headers["If-None-Match"] = etag;
 
-      if (res.status === 401) {
-        try {
-          token = await currentUser.getIdToken(true);
-          const c2 = new AbortController();
-          const t2 = setTimeout(() => c2.abort(), 8000);
-          res = await fetch(path, {
-            ...options,
-            signal: c2.signal,
-            headers: {
-              "Content-Type": "application/json",
-              "Authorization": "Bearer " + token,
-              ...(options.headers || {})
+        let res = await fetch(resolveUrl(path), {
+          ...options,
+          cache: "no-store",
+          signal: controller.signal,
+          headers
+        });
+        clearTimeout(timeoutId);
+
+        // --- 401: トークンを取り直して1回だけ再試行 ---
+        if (res.status === 401) {
+          try {
+            token = await currentUser.getIdToken(true);
+          } catch (_) {
+            const recovered = await recoverSession();
+            if (!recovered) {
+              window.location.href = "/?expired=1";
+              throw new Error("セッションの有効期限が切れました。もう一度ログインしてください。");
             }
+            token = await currentUser.getIdToken();
+          }
+          const c2 = new AbortController();
+          const t2 = setTimeout(() => c2.abort(), timeoutMs);
+          res = await fetch(resolveUrl(path), {
+            ...options,
+            cache: "no-store",
+            signal: c2.signal,
+            headers: { ...headers, "Authorization": "Bearer " + token }
           });
           clearTimeout(t2);
-        } catch (e) {
-          console.warn("Token force refresh error:", e);
+          if (res.status === 401) {
+            const recovered = await recoverSession();
+            if (recovered) {
+              token = await currentUser.getIdToken();
+              res = await fetch(resolveUrl(path), {
+                ...options,
+                cache: "no-store",
+                headers: { ...headers, "Authorization": "Bearer " + token }
+              });
+            }
+            if (res.status === 401) {
+              window.location.href = "/?expired=1";
+              throw new Error("セッションの有効期限が切れました。もう一度ログインしてください。");
+            }
+          }
         }
-        if (res.status === 401) {
-          console.warn("Session expired, redirecting to login");
-          window.location.href = "/";
-          throw new Error("セッションの有効期限が切れました。再ログインしてください。");
-        }
-      }
 
-      let data;
-      try {
-        data = await res.json();
-      } catch (_) {
-        throw new Error("サーバーからの応答を解析できませんでした。");
+        // --- サーバー自体が落ちている・起きている途中 → 予備サーバーへ ---
+        if ([502, 504].includes(res.status)) {
+          serverFailedAt[activeServer] = Date.now();
+          showNetStatus("", "サーバーを起こしています…もう少しかかります");
+          if (pickNextServer()) continue;
+          throw new Error("サーバーが応答していません。少し待ってからもう一度試してね。");
+        }
+
+        // --- 変更なし（304）---
+        if (res.status === 304) {
+          return { notModified: true };
+        }
+
+        let data = null;
+        const ct = res.headers.get("content-type") || "";
+        if (ct.includes("application/json")) {
+          data = await res.json();
+        } else if (res.status === 503) {
+          // Render の「Service Unavailable」HTMLページ
+          serverFailedAt[activeServer] = Date.now();
+          showNetStatus("", "サーバーが起きるのを待っています…");
+          if (pickNextServer()) continue;
+          throw new Error("サーバーが起きるのを待っています。少ししてからもう一度試してね。");
+        } else {
+          const text = await res.text();
+          data = { error: text.slice(0, 200) || "リクエストに失敗しました。" };
+        }
+
+        if (res.ok) {
+          const newEtag = res.headers.get("ETag");
+          if (newEtag) etagStore.set(path, newEtag);
+          if (netState.kind === "bad") showNetStatus("", "");
+          return data;
+        }
+
+        // --- DB混雑（クォータ・障害）: どのサーバーでも同じなので切り替えない ---
+        if (res.status === 503 && data && data.dbBusy) {
+          const err = new Error(data.error || "今サーバーが混み合っています。");
+          err.dbBusy = true;
+          err.retryable = true;
+          throw err;
+        }
+        if (res.status === 403 && data && (data.banned || /利用停止/.test(data.error || ""))) {
+          showNetStatus("bad", "このアカウントは利用停止中です。");
+          const err = new Error(data.error || "利用停止中です。");
+          err.banned = true;
+          throw err;
+        }
+        if (res.status >= 500 && pickNextServer()) continue;
+
+        const err = new Error((data && data.error) || "リクエストに失敗しました。");
+        err.status = res.status;
+        throw err;
+      } catch (err) {
+        clearTimeout(timeoutId);
+        if (err && (err.dbBusy || err.banned)) throw err;
+        if (err && err.name === "AbortError") {
+          // タイムアウト＝スリープ中の可能性。予備サーバーがあれば切り替える
+          serverFailedAt[activeServer] = Date.now();
+          showNetStatus("", "通信が止まっています…再接続しています");
+          if (pickNextServer()) continue;
+          const e = new Error("通信がタイムアウトしました。通信環境を確認してください。");
+          e.retryable = true;
+          throw e;
+        }
+        if (err && (err.status || /ログイン/.test(err.message || ""))) throw err;
+        // ネットワーク断（Load failed 等）
+        serverFailedAt[activeServer] = Date.now();
+        if (pickNextServer()) continue;
+        const e = new Error("サーバーに接続できません。自動で再接続します。");
+        e.retryable = true;
+        throw e;
       }
-      if (!res.ok) throw new Error(data.error || "リクエストに失敗しました。");
-      return data;
-    } catch (err) {
-      clearTimeout(timeoutId);
-      if (err.name === "AbortError") {
-        throw new Error("通信がタイムアウトしました。通信環境を確認してください。");
-      }
-      throw err;
     }
+    throw new Error("サーバーに接続できませんでした。");
   };
   const api = window.api;
 
   // 初期化 & 認証監視
+  let authInitDone = false;
   auth.onAuthStateChanged(async (user) => {
     currentUser = user;
     window.currentUser = user;
     if (!user) {
-      window.location.href = "/";
+      // ログアウト状態でも、端末に残したセッションから静かに復帰する
+      const recovered = await recoverSession();
+      if (!recovered) {
+        window.location.href = "/";
+      }
       return;
     }
+    if (authInitDone) return; // 復帰時の二重初期化を防ぐ
+    authInitDone = true;
     initStampDrawer();
     await loadFriends();
     await loadChats();
     startPolling();
+    flushOutbox();
+    showNetStatus("", "");
   });
+
+  // 起動時: 予備サーバー一覧と生存確認
+  (async function bootConnectivity() {
+    await loadServerCandidates();
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 45000);
+      const res = await fetch(resolveUrl("/api/health"), { cache: "no-store", signal: controller.signal });
+      clearTimeout(t);
+      if (res.ok) {
+        const j = await res.json();
+        if (j && j.dbDegraded) {
+          showNetStatus("", "いまデータベースが混み合っています。送信は自動で再送されます。");
+        }
+      }
+    } catch (_) {
+      // 起動直後の確認は失敗してもよい（api() 側が自動で再試行する）
+    }
+  })();
 
   // ポーリング開始 (通信ロック・タブ復帰自動同期・着信自動検知・myyajuu同等超安定仕様)
   let isPollingMessages = false;
@@ -1956,6 +2236,9 @@
 
       pollTick++;
 
+      // 送信待ちがあれば自動で送り直す
+      if (pollTick % 2 === 0) flushOutbox();
+
       // 着信チェック (毎秒〜2秒で通話着信を自動検知)
       if (window.checkIncomingCallSignal && activeChatId) {
         window.checkIncomingCallSignal(activeChatId);
@@ -1970,8 +2253,8 @@
         }
       }
 
-      // チャット一覧は3回に1回 (約7.5秒間隔) にして負荷削減
-      if (pollTick % 3 === 0 && !isPollingChats) {
+      // チャット一覧は4回に1回 (約12秒間隔) にして負荷削減
+      if (pollTick % 4 === 0 && !isPollingChats) {
         isPollingChats = true;
         try {
           await loadChats(false);
@@ -1979,7 +2262,7 @@
           isPollingChats = false;
         }
       }
-    }, 2500);
+    }, 3000);
   }
 
   // 画面復帰 & ネットワーク再接続時の自動即時同期 (固まるのを根本防止)
@@ -1996,6 +2279,7 @@
       if (activeChatId) loadMessages(false);
       loadChats(false);
       startPolling();
+      flushOutbox();
     }
   });
 
@@ -2020,6 +2304,7 @@
   async function loadChats(renderLoading = true) {
     try {
       const res = await api("/api/chats");
+      if (res && res.notModified) return;
       allChats = res.chats || [];
       window.allChats = allChats;
       const searchVal = document.getElementById("searchInput") ? document.getElementById("searchInput").value : "";
@@ -2269,6 +2554,7 @@
     if (!activeChatId) return;
     try {
       const res = await api(`/api/chats/${activeChatId}/messages`);
+      if (res && res.notModified) return; // 変わっていない（通信量ほぼゼロ）
       const msgs = res.messages || [];
 
       // 開いているチャットで未読メッセージがあれば自動で既読送信
@@ -2665,23 +2951,88 @@
     }
   }
 
-  // メッセージ送信
+  // 🍞 画面内トースト（iPadOSのネイティブalertはフリーズ要因になるため使わない）
+  let toastTimer = null;
+  function showToast(text, ms = 2600) {
+    let el = document.getElementById("appToast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "appToast";
+      el.style.cssText = "position:fixed;left:50%;bottom:80px;transform:translateX(-50%);max-width:86vw;padding:10px 16px;border-radius:12px;background:rgba(40,40,36,.92);color:#fff;font-size:13px;line-height:1.5;z-index:10000;text-align:center;pointer-events:none;opacity:0;transition:opacity .18s ease;";
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.style.opacity = "1";
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.style.opacity = "0"; }, ms);
+  }
+
+  // 📮 送信待ち（通信が戻ったら自動で送る）
+  const OUTBOX_KEY = "mokori_outbox_v1";
+  function getOutbox() {
+    try { return JSON.parse(localStorage.getItem(OUTBOX_KEY) || "[]"); } catch (_) { return []; }
+  }
+  function saveOutbox(list) {
+    try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list.slice(-30))); } catch (_) {}
+  }
+  function enqueueOutbox(chatId, payload) {
+    const list = getOutbox();
+    list.push({ chatId, payload, at: Date.now() });
+    saveOutbox(list);
+  }
+  let flushingOutbox = false;
+  async function flushOutbox() {
+    if (flushingOutbox || !currentUser) return;
+    let list = getOutbox();
+    if (!list.length) return;
+    flushingOutbox = true;
+    const rest = [];
+    try {
+      for (const item of list) {
+        try {
+          await api(`/api/chats/${item.chatId}/messages`, {
+            method: "POST",
+            body: JSON.stringify(item.payload)
+          });
+          if (item.chatId === activeChatId) loadMessages(true);
+        } catch (e) {
+          if (e && (e.retryable || e.dbBusy || !e.status)) {
+            rest.push(item);
+            break;
+          }
+          // 権限がない等は再送しない
+        }
+      }
+      saveOutbox(rest);
+    } finally {
+      flushingOutbox = false;
+    }
+    if (rest.length === 0) {
+      showNetStatus("", "");
+      showToast("送信待ちだったメッセージを送りました");
+    }
+  }
+
+  // メッセージ送信（失敗しても文面を消さず、通信復帰後に自動送信する）
   async function sendMessage(payload) {
-    if (!activeChatId) return;
+    if (!activeChatId) return false;
     const sendBtn = document.getElementById("sendBtn");
     sendBtn.disabled = true;
+    const chatIdAtSend = activeChatId;
+    const clientId = "c_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8);
 
     try {
-      const sent = await api(`/api/chats/${activeChatId}/messages`, {
+      const sent = await api(`/api/chats/${chatIdAtSend}/messages`, {
         method: "POST",
         body: JSON.stringify({
           ...payload,
+          clientId,
           replyTo: replyingTo
         })
       });
 
       // AIルームなら返事を待つ間「入力中…」を出す
-      const isAiRoom = activeChatData && (activeChatData.type === "ai" || activeChatData.isAi === true || String(activeChatId).startsWith("ai_"));
+      const isAiRoom = activeChatData && (activeChatData.type === "ai" || activeChatData.isAi === true || String(chatIdAtSend).startsWith("ai_"));
       if (isAiRoom && payload.type !== "stamp") {
         startAiTyping(sent && sent.messageId);
       }
@@ -2690,8 +3041,19 @@
       updateReplyingBar();
       await loadMessages(true);
       await loadChats(false);
+      return true;
     } catch (err) {
-      alert("送信に失敗しました: " + err.message);
+      if (err && (err.retryable || err.dbBusy)) {
+        enqueueOutbox(chatIdAtSend, { ...payload, clientId, replyTo: replyingTo || null });
+        showNetStatus("", "送信待ちのメッセージがあります（通信が戻ると自動で送ります）");
+        return true; // キューに入ったので入力欄は消してよい
+      }
+      if (err && err.banned) {
+        showToast(err.message || "このアカウントは利用停止中です。");
+        return false;
+      }
+      showToast("送信に失敗しました: " + (err && err.message ? err.message : "不明なエラー"));
+      return false;
     } finally {
       sendBtn.disabled = false;
     }
@@ -3001,28 +3363,79 @@
     msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + "px";
   });
 
+  async function submitInputText() {
+    const text = msgInput.value.trim();
+    if (!text) return;
+    sendBtn.disabled = true;
+    const ok = await sendMessage({ type: "text", text });
+    if (ok) {
+      msgInput.value = "";
+      msgInput.style.height = "auto";
+      sendBtn.disabled = true;
+    } else {
+      // 失敗したら文面を残す（打ち直させない）
+      sendBtn.disabled = false;
+      msgInput.focus();
+    }
+  }
+
   msgInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      const text = msgInput.value.trim();
-      if (text) {
-        sendMessage({ type: "text", text });
-        msgInput.value = "";
-        msgInput.style.height = "auto";
-        sendBtn.disabled = true;
-      }
+      submitInputText();
     }
   });
 
   sendBtn.addEventListener("click", () => {
-    const text = msgInput.value.trim();
-    if (text) {
-      sendMessage({ type: "text", text });
-      msgInput.value = "";
-      msgInput.style.height = "auto";
-      sendBtn.disabled = true;
-    }
+    submitInputText();
   });
+
+  // 🌐 接続サーバーの手動切り替え（予備サーバーがあるとき）
+  function openServerPicker() {
+    const old = document.getElementById("serverPickerModal");
+    if (old) old.remove();
+    const box = document.createElement("div");
+    box.id = "serverPickerModal";
+    box.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:10001;display:flex;align-items:center;justify-content:center;padding:20px;";
+    const card = document.createElement("div");
+    card.style.cssText = "width:100%;max-width:340px;background:#fff;border-radius:18px;padding:18px;font-size:13.5px;color:#34342f;";
+    const label = (u) => (u ? u.replace(/^https?:\/\//, "") : "このサーバー");
+    const pref = readServerPref();
+    card.innerHTML =
+      '<div style="font-weight:700;font-size:15px;margin-bottom:10px;">🌐 接続サーバー</div>' +
+      '<div style="color:#7a776e;line-height:1.6;margin-bottom:12px;">自動でいちばんつながるサーバーを使います。うまくつながらないときは手動で選べます。</div>';
+    const list = document.createElement("div");
+    const addOption = (value, text) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = (pref === value ? "✅ " : "") + text;
+      btn.style.cssText = "display:block;width:100%;text-align:left;padding:11px 12px;margin-bottom:8px;border:1px solid #e7e5dd;border-radius:11px;background:" + (pref === value ? "#f2f0e8" : "#fff") + ";font-size:13.5px;cursor:pointer;";
+      btn.addEventListener("click", () => {
+        writeServerPref(value);
+        showToast("接続サーバーを「" + text + "」にしました。再読み込みします…");
+        setTimeout(() => location.reload(), 600);
+      });
+      list.appendChild(btn);
+    };
+    addOption("auto", "自動（おすすめ）");
+    serverCandidates.filter(Boolean).forEach((u) => addOption(u, label(u)));
+    card.appendChild(list);
+    const info = document.createElement("div");
+    info.style.cssText = "color:#99968d;font-size:11.5px;line-height:1.6;margin:6px 0 12px;";
+    info.textContent = "いまの接続先: " + label(activeServer) + (netState.text ? " / " + netState.text : "");
+    card.appendChild(info);
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "閉じる";
+    close.style.cssText = "width:100%;padding:12px;border:0;border-radius:11px;background:#424239;color:#fff;font-size:14px;cursor:pointer;";
+    close.addEventListener("click", () => box.remove());
+    box.addEventListener("click", (e) => { if (e.target === box) box.remove(); });
+    card.appendChild(close);
+    box.appendChild(card);
+    document.body.appendChild(box);
+  }
+  const serverPickerBtn = document.getElementById("serverPickerBtn");
+  if (serverPickerBtn) serverPickerBtn.addEventListener("click", openServerPicker);
 
   // モバイル「←」ボタンでトーク一覧へ戻る
   document.getElementById("backToListBtn").addEventListener("click", () => {

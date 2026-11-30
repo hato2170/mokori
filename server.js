@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const https = require("https");
 const vm = require("vm");
 const { Readable } = require("stream");
@@ -38,6 +39,13 @@ async function requireLogin(req, res, next) {
   try {
     const decoded = await auth.verifyIdToken(match[1]);
     req.user = decoded;
+    // 利用停止（BAN）の判定はメモリ上の設定で行う（Firestore読み取りを増やさない）
+    try {
+      const banned = Array.isArray(appSettings.data.bannedUids) ? appSettings.data.bannedUids : [];
+      if (banned.includes(decoded.uid)) {
+        return res.status(403).json({ error: "このアカウントは利用停止中です。", banned: true });
+      }
+    } catch (_) {}
     next();
   } catch (error) {
     return res.status(401).json({
@@ -127,6 +135,134 @@ try {
   console.error("Firebase setup error:", error.message);
 }
 
+// ====================================================
+// 🩺 Firestore の障害・クォータ枯渇を「見える化」して縮退運転する
+//   ・しばらく使うとログインも送受信も全部止まる不具合の主因は、
+//   　Firestoreの無料クォータ（1日5万読み取り）枯渇と、その失敗が
+//   　画面上「読み込み中」のまま何も起きないことにあった。
+//   ・ここでは失敗の種類を見分け、/api/health で状態を返し、
+//   　読み取りはキャッシュで賄ってクォータ消費そのものを減らす。
+// ====================================================
+const dbHealth = {
+  ok: true,
+  degraded: false,
+  reason: "",
+  lastError: "",
+  lastErrorWhere: "",
+  lastErrorAt: 0,
+  degradedUntil: 0,
+  counters: { errors: 0, quotaErrors: 0, reads: 0, writes: 0 },
+  startedAt: Date.now()
+};
+
+function classifyDbError(error) {
+  const msg = String((error && (error.message || error.details)) || error || "");
+  const code = error && (typeof error.code !== "undefined" ? error.code : null);
+  if (code === 8 || code === "resource-exhausted" || /RESOURCE_EXHAUSTED|Quota exceeded|quota/i.test(msg)) return "quota";
+  if (code === 4 || /DEADLINE_EXCEEDED|Deadline exceeded|deadline exceeded/i.test(msg)) return "timeout";
+  if (code === 14 || /UNAVAILABLE|unavailable|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up/i.test(msg)) return "unavailable";
+  if (code === 7 || /PERMISSION_DENIED|Missing or insufficient permissions/i.test(msg)) return "permission";
+  return "unknown";
+}
+
+function noteDbFailure(error, where) {
+  const kind = classifyDbError(error);
+  dbHealth.ok = false;
+  dbHealth.degraded = true;
+  dbHealth.reason = kind;
+  dbHealth.lastError = String((error && error.message) || error || "").slice(0, 300);
+  dbHealth.lastErrorWhere = String(where || "");
+  dbHealth.lastErrorAt = Date.now();
+  dbHealth.counters.errors++;
+  if (kind === "quota") dbHealth.counters.quotaErrors++;
+  // クォータ枯渇は日次リセットまで直らないので長めに縮退。それ以外は1分で再挑戦。
+  dbHealth.degradedUntil = Date.now() + (kind === "quota" ? 10 * 60 * 1000 : 60 * 1000);
+  console.warn(`[DB] ${kind} error at ${dbHealth.lastErrorWhere}: ${dbHealth.lastError}`);
+}
+
+function noteDbSuccess() {
+  if (dbHealth.degraded || !dbHealth.ok) {
+    dbHealth.ok = true;
+    dbHealth.degraded = false;
+    dbHealth.reason = "";
+    dbHealth.degradedUntil = 0;
+    console.log("[DB] recovered");
+  }
+}
+
+function isDbDegraded() {
+  return Boolean(dbHealth.degraded && Date.now() < dbHealth.degradedUntil);
+}
+
+// Firestore の読み取りはそのまま呼ばず、ここを通す（成功/失敗の記録つき）
+async function dbRead(where, fn) {
+  dbHealth.counters.reads++;
+  try {
+    const r = await fn();
+    noteDbSuccess();
+    return r;
+  } catch (e) {
+    noteDbFailure(e, where);
+    throw e;
+  }
+}
+
+async function dbWrite(where, fn) {
+  dbHealth.counters.writes++;
+  try {
+    const r = await fn();
+    noteDbSuccess();
+    return r;
+  } catch (e) {
+    noteDbFailure(e, where);
+    throw e;
+  }
+}
+
+// ====================================================
+// 🔑 端末セッション（合言葉トークン）
+//   ・Firebase のIDトークンが切れた／サーバーが再起動した／DBが混雑したときに
+//   　「ログインできません」で詰まないよう、ログイン時に60日有効の署名つき
+//   　セッションを発行する。これがあればDBを見なくてもログインし直せる。
+//   ・署名鍵はサーバーだけが持つ（FIREBASE_SERVICE_ACCOUNT か SESSION_SECRET から導出）。
+// ====================================================
+const SESSION_TTL_MS = 60 * 24 * 60 * 60 * 1000; // 60日
+let sessionHmacKey = null;
+function getSessionKey() {
+  if (sessionHmacKey) return sessionHmacKey;
+  const src = String(process.env.SESSION_SECRET || process.env.FIREBASE_SERVICE_ACCOUNT || "mokori-session-fallback");
+  sessionHmacKey = crypto.createHash("sha256").update("mokori-session-v1:" + src).digest();
+  return sessionHmacKey;
+}
+function b64url(input) {
+  return Buffer.from(input).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function signSession(payload) {
+  const body = b64url(JSON.stringify(payload));
+  const mac = b64url(crypto.createHmac("sha256", getSessionKey()).update(body).digest());
+  return body + "." + mac;
+}
+function verifySession(token) {
+  try {
+    const parts = String(token || "").split(".");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    const body = parts[0];
+    const mac = parts[1];
+    const expect = b64url(crypto.createHmac("sha256", getSessionKey()).update(body).digest());
+    if (mac.length !== expect.length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expect))) return null;
+    const json = JSON.parse(Buffer.from(body.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"));
+    if (!json || !json.uid) return null;
+    if (json.exp && Date.now() > json.exp) return null;
+    return json;
+  } catch (_) {
+    return null;
+  }
+}
+function issueSession(uid, username) {
+  return signSession({ uid, username, iat: Date.now(), exp: Date.now() + SESSION_TTL_MS });
+}
+
 // ----------------------------------------------------
 // セキュリティ & 権限ヘルパー
 // ----------------------------------------------------
@@ -201,6 +337,7 @@ const messageCache = new Map();
 // ----------------------------------------------------
 const memoryChatMessages = new Map(); // chatId -> Array<msg>
 const memoryGameRooms = new Map();     // roomId -> roomObject
+const sentClientIds = new Map();       // chatId -> Map(clientId -> messageId) 二重送信防止
 const MAX_MEM_MESSAGES = 250;
 
 async function getChatMessagesFast(chatId) {
@@ -300,18 +437,16 @@ async function purgeUpdateAndTestMessages(extraWord = "") {
         const data = mDoc.data();
         const text = String(data.text || "");
         const origText = String(data.originalText || "");
+        // ⚠ 以前は「テスト」「アップデート」「完了！」など一般的すぎる語でも消していたため、
+        //    利用者のふつうの会話まで消える危険があった。いまは明確な検証痕跡だけを対象にする。
         const shouldDelete =
           mDoc.id === "TFtFQF3Blod4K4wB6zui" ||
           text.includes("俺は知らないよ") ||
           origText.includes("俺は知らないよ") ||
-          text.includes("アップデート") ||
-          text.includes("アプデ") ||
-          text.includes("落ちないよ") ||
-          text.includes("超安定化") ||
-          text.includes("完了！") ||
+          text.includes("超安定化アップデート") ||
           text.includes("アップデート完了") ||
+          text.includes("テスト投稿") ||
           text.includes("テスト成功") ||
-          text.includes("テスト") ||
           text.includes("ぶろすたがすき") ||
           origText.includes("ぶろすたがすき") ||
           text.includes("はると(cpu1)") ||
@@ -484,8 +619,11 @@ async function ensureAllMembersGroup() {
 //    返却時に users の現在の username で上書きする。
 //    全ユーザーを短いTTLでまとめてキャッシュし、改名・登録時は即時破棄する
 //    （チャットを開くたびにユーザー分のFirestore読み取りを増やさないため）。
+//    ⚠ 2026-11-30: TTLを60秒→10分に延ばした。60秒だと稼働中の全員分の
+//    ユーザー読み取りが毎分走り、無料枠の読み取りクォータをただで食っていた。
+//    改名・新規登録時は invalidateUserNamesCache() で即時更新される。
 // ----------------------------------------------------
-const USER_NAMES_TTL_MS = 60 * 1000;
+const USER_NAMES_TTL_MS = 10 * 60 * 1000;
 let userNamesCache = { map: new Map(), at: 0 };
 
 async function getUserNamesMap(force = false) {
@@ -511,6 +649,95 @@ async function getUserNamesMap(force = false) {
 
 function invalidateUserNamesCache() {
   userNamesCache = { map: new Map(), at: 0 };
+}
+
+function setCachedUserName(uid, username) {
+  if (!uid || !username) return;
+  if (!userNamesCache.map) userNamesCache.map = new Map();
+  if (!userNamesCache.at) userNamesCache.at = Date.now();
+  userNamesCache.map.set(uid, String(username));
+}
+
+// ====================================================
+// 🗂 チャット一覧の共有インデックス
+//   ・以前は /api/chats のたびに「自分が入っているチャット」をFirestoreから
+//   　読み直し、さらに all_members / keep / ai の3ドキュメントも読んでいた。
+//   　7.5秒ごとのポーリング×利用者数で1時間に数千読み取りになり、
+//   　無料枠（1日5万読み取り）を数時間で使い切っていた。
+//   ・いまはチャット全体（数十件）を60秒ごとに1回だけ読み、あとはメモリで
+//   　ユーザーごとの一覧を組み立てる。書き込み時はその場でメモリにも反映する。
+// ====================================================
+const CHATS_INDEX_TTL_MS = 60 * 1000;
+let chatsIndex = { map: new Map(), at: 0, loading: null };
+
+function applyChatDocument(chatId, data, merge = true) {
+  if (!chatId || !data) return;
+  const prev = chatsIndex.map.get(chatId) || {};
+  if (!merge) {
+    chatsIndex.map.set(chatId, { ...data });
+    return;
+  }
+  const next = { ...prev };
+  for (const [k, v] of Object.entries(data)) {
+    if (v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date) && prev[k] && typeof prev[k] === "object" && !Array.isArray(prev[k]) && typeof v.toMillis !== "function" && typeof v._seconds === "undefined") {
+      next[k] = { ...prev[k], ...v };
+    } else {
+      next[k] = v;
+    }
+  }
+  chatsIndex.map.set(chatId, next);
+}
+
+async function loadChatsIndex(force = false) {
+  if (!db) return chatsIndex.map;
+  const fresh = chatsIndex.at && Date.now() - chatsIndex.at < CHATS_INDEX_TTL_MS;
+  if (!force && fresh) return chatsIndex.map;
+  if (chatsIndex.loading) { try { await chatsIndex.loading; } catch (_) {} return chatsIndex.map; }
+  chatsIndex.loading = (async () => {
+    try {
+      const snap = await dbRead("chats.index", () => db.collection("chats").get());
+      const map = new Map();
+      snap.forEach((doc) => map.set(doc.id, doc.data() || {}));
+      chatsIndex.map = map;
+      chatsIndex.at = Date.now();
+    } catch (e) {
+      console.warn("[ChatsIndex] refresh failed:", e.message);
+      if (!chatsIndex.at) chatsIndex.at = Date.now();
+    } finally {
+      chatsIndex.loading = null;
+    }
+  })();
+  try { await chatsIndex.loading; } catch (_) {}
+  return chatsIndex.map;
+}
+
+// 個別チャットの取得（インデックス優先、未収載なら1件だけ読む）
+async function getChatDocData(chatId) {
+  const idx = await loadChatsIndex(false);
+  if (idx.has(chatId)) return idx.get(chatId);
+  if (!db) return null;
+  try {
+    const snap = await dbRead("chats.one", () => db.collection("chats").doc(chatId).get());
+    if (snap.exists) {
+      const data = snap.data() || {};
+      applyChatDocument(chatId, data, false);
+      return data;
+    }
+  } catch (_) {}
+  return null;
+}
+
+async function reloadChatDocIntoIndex(chatId) {
+  if (!db) return null;
+  try {
+    const snap = await dbRead("chats.reload", () => db.collection("chats").doc(chatId).get());
+    if (snap.exists) {
+      const data = snap.data() || {};
+      applyChatDocument(chatId, data, false);
+      return data;
+    }
+  } catch (_) {}
+  return null;
 }
 
 // uid の現在名（退会済みなどで見つからなければ fallback）
@@ -586,18 +813,53 @@ async function syncRenamedUserInChats(uid, newName) {
   }
 }
 
-// サーバー起動時に自動実行
+// サーバー起動時の処理
+// ⚠ 2026-11-30: 起動のたびに全チャット×全メッセージを走査する自動パージは廃止した。
+//    Render無料枠は15分無通信でスリープし、起こされるたびに再起動＝その都度
+//    数千件の読み取りが走っていた（クォータ枯渇の主因の一つ）。
+//    ・掃除は管理者が /api/system/cleanup-messages?text=... を明示的に叩いたときだけ
+//    ・ここでは全員グループの同期とユーザー名キャッシュの先読みだけを行う
 setTimeout(() => {
   if (db) {
-    purgeUpdateAndTestMessages().catch(() => {});
     ensureAllMembersGroup().catch(() => {});
     getUserNamesMap(true).catch(() => {});
+    loadChatsIndex(true).catch(() => {});
   }
 }, 1500);
 
-// 手動呼び出し・確認用エンドポイント
-app.all("/api/system/cleanup-messages", async (req, res) => {
-  const extraWord = (req.query && req.query.text) || (req.body && req.body.text) || "";
+// メモリの掃除（キャッシュの無限肥大によるメモリ不足・再起動ループを防ぐ）
+setInterval(() => {
+  const now = Date.now();
+  // 放置された通話（2時間超）を掃除
+  for (const [chatId, call] of activeCalls.entries()) {
+    if (!call || call.status === "ended" || now - (call.startedAt || 0) > 2 * 60 * 60 * 1000) {
+      activeCalls.delete(chatId);
+    }
+  }
+  // 放置されたゲームルーム（6時間超）を掃除
+  for (const [roomId, room] of memoryGameRooms.entries()) {
+    if (!room || now - (room.updatedAt || 0) > 6 * 60 * 60 * 1000) {
+      memoryGameRooms.delete(roomId);
+    }
+  }
+  // レート制限の記録を掃除
+  for (const [ip, rec] of authRateLimits.entries()) {
+    if (!rec || now > (rec.resetAt || 0) + 10 * 60 * 1000) authRateLimits.delete(ip);
+  }
+}, 10 * 60 * 1000);
+
+// 手動呼び出し・確認用エンドポイント（管理者のみ）
+//   text= で指定した語を含むメッセージだけを消す（引数なしでは何も消さない）
+app.all("/api/system/cleanup-messages", requireLogin, async (req, res) => {
+  const me = await db.collection("users").doc(req.user.uid).get().catch(() => null);
+  const myData = me && me.exists ? me.data() : null;
+  if (!(await isUserAdmin(req.user.uid, myData))) {
+    return res.status(403).json({ error: "管理者のみ実行できます。" });
+  }
+  const extraWord = String((req.query && req.query.text) || (req.body && req.body.text) || "").trim();
+  if (!extraWord) {
+    return res.status(400).json({ error: "消す語（text=）を指定してください。（安全のため無指定では何も削除しません）" });
+  }
   const result = await purgeUpdateAndTestMessages(extraWord);
   try {
     if (db) {
@@ -635,9 +897,8 @@ async function checkChatAccess(chatId, uid) {
   if (chatId === "all_members") return true;
   if (!db) return false;
   try {
-    const chatDoc = await db.collection("chats").doc(chatId).get();
-    if (!chatDoc.exists) return false;
-    const data = chatDoc.data();
+    const data = await getChatDocData(chatId);
+    if (!data) return false;
     return Array.isArray(data.members) && data.members.includes(uid);
   } catch (e) {
     return false;
@@ -645,31 +906,63 @@ async function checkChatAccess(chatId, uid) {
 }
 
 // ----------------------------------------------------
-// ヘルスチェック・新規登録の一時停止（mokori01 用）
-// ・mokori01.onrender.com では新規登録を受け付けない（既存アカウントのログイン・チャットは通常どおり）
-// ・環境変数 DISABLE_REGISTRATION=true でも停止できる（Render 側から切り替え可能）
-// ・ホスト判定は mokori01 だけを見るので、12/1 に復帰する mokori.onrender.com は停止しない
+// ⚙️ 全体設定（管理画面からリアルタイム変更・Firestoreに永続化）
+//   ・新規登録ON/OFF、メンテナンス、鬼電ON/OFFなどを settings/global に保存
+//   ・30秒キャッシュ＋変更時即時反映
 // ----------------------------------------------------
-const REGISTRATION_DISABLED_HOSTS = ["mokori01.onrender.com"];
 const REGISTRATION_CLOSED_MESSAGE =
   "現在、新規登録は一時停止しています。既存アカウントでログインしてください。";
 
-function requestHostnames(req) {
-  // Host と X-Forwarded-Host の両方を見る（どちらか一方を書き換えても停止をすり抜けられないように）
-  return [req.headers["x-forwarded-host"], req.headers.host]
-    .filter(Boolean)
-    .join(",")
-    .toLowerCase()
-    .split(",")
-    .map((host) => host.trim().replace(/:\d+$/, ""))
-    .filter(Boolean);
+const DEFAULT_SETTINGS = {
+  registrationOpen: true,
+  maintenance: false,
+  maintenanceMessage: "ただいまメンテナンス中です。少し待っててね。",
+  callsEnabled: true,
+  ghostCallEnabled: true,
+  ghostCallMaxRing: 10,
+  ghostCallRingIntervalMs: 2000,
+  ghostCallCooldownMs: 30000,
+  allMembersPostingEnabled: true,
+  aiEnabled: true,
+  gamesEnabled: true,
+  bannedUids: []
+};
+const SETTINGS_TTL_MS = 30 * 1000;
+let appSettings = { data: { ...DEFAULT_SETTINGS }, at: 0 };
+
+async function getAppSettings(force = false) {
+  if (!db) return appSettings.data;
+  if (!force && appSettings.at && Date.now() - appSettings.at < SETTINGS_TTL_MS) return appSettings.data;
+  try {
+    const snap = await dbRead("settings.get", () => db.collection("settings").doc("global").get());
+    const data = snap.exists ? (snap.data() || {}) : {};
+    appSettings = { data: { ...DEFAULT_SETTINGS, ...data }, at: Date.now() };
+  } catch (e) {
+    // DBが読めないときは最後に分かっている設定のままで動かす（止めない）
+    if (!appSettings.at) appSettings.at = Date.now();
+  }
+  return appSettings.data;
 }
 
+async function saveAppSettings(patch) {
+  const next = { ...(await getAppSettings()), ...(patch || {}) };
+  appSettings = { data: next, at: Date.now() };
+  if (db) {
+    await dbWrite("settings.set", () => db.collection("settings").doc("global").set({
+      ...patch,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp()
+    }, { merge: true }));
+  }
+  return next;
+}
+
+// 新規登録の可否: 「DBの設定」を最優先。環境変数 DISABLE_REGISTRATION=true は非常用停止。
+// （以前は mokori01 というホスト名だけで無条件に止めていたため、復活できなかった）
 function isRegistrationDisabled(req) {
   if (String(process.env.DISABLE_REGISTRATION || "").trim().toLowerCase() === "true") {
     return true;
   }
-  return requestHostnames(req).some((host) => REGISTRATION_DISABLED_HOSTS.includes(host));
+  return appSettings.data.registrationOpen === false;
 }
 
 app.get("/api/health", (req, res) => {
@@ -677,18 +970,48 @@ app.get("/api/health", (req, res) => {
     ok: true,
     app: "mokori",
     firebaseConfigured: Boolean(db && auth),
-    registrationOpen: !isRegistrationDisabled(req)
+    registrationOpen: !isRegistrationDisabled(req),
+    maintenance: appSettings.data.maintenance === true,
+    dbOk: dbHealth.ok,
+    dbDegraded: isDbDegraded(),
+    dbReason: dbHealth.reason || "",
+    uptimeSec: Math.round((Date.now() - dbHealth.startedAt) / 1000),
+    counters: dbHealth.counters,
+    serverTime: new Date().toISOString()
   });
 });
 
-// フロント側が新規登録の可否を知るための設定（ログイン前でも読める）
-app.get("/api/config", (req, res) => {
+// フロント側が新規登録の可否・メンテ状態を知るための設定（ログイン前でも読める）
+app.get("/api/config", async (req, res) => {
+  const settings = await getAppSettings();
   const registrationDisabled = isRegistrationDisabled(req);
   res.json({
     ok: true,
     app: "mokori",
     registrationOpen: !registrationDisabled,
-    registrationMessage: registrationDisabled ? REGISTRATION_CLOSED_MESSAGE : ""
+    registrationMessage: registrationDisabled ? REGISTRATION_CLOSED_MESSAGE : "",
+    maintenance: settings.maintenance === true,
+    maintenanceMessage: settings.maintenance ? settings.maintenanceMessage : "",
+    callsEnabled: settings.callsEnabled !== false,
+    dbDegraded: isDbDegraded(),
+    serverTime: new Date().toISOString()
+  });
+});
+
+// 🌐 予備サーバーの案内（クライアントの自動切り替え用）
+//    環境変数 MOKORI_MIRRORS に「https://mokori02.onrender.com,https://xxx」のように
+//    カンマ区切りで予備サーバーを書いておくと、アプリが自動で切り替える。
+app.get("/api/instances", (req, res) => {
+  const mirrors = String(process.env.MOKORI_MIRRORS || "")
+    .split(",")
+    .map((u) => u.trim().replace(/\/+$/, ""))
+    .filter((u) => /^https?:\/\//.test(u));
+  res.json({
+    ok: true,
+    self: "mokori",
+    mirrors,
+    primary: String(process.env.MOKORI_PRIMARY || "").trim() || null,
+    serverTime: Date.now()
   });
 });
 
@@ -767,9 +1090,22 @@ app.post("/api/register", async (req, res) => {
     // 新規登録した人も「もこり全員グループ」に入れる
     await ensureAllMembersGroup().catch(() => {});
     invalidateUserNamesCache();
+    setCachedUserName(userRecord.uid, username);
+    // 全員グループの一覧をメモリ上でも即時更新（次のポーリングで自分が入っている状態に）
+    try {
+      const all = chatsIndex.map.get("all_members");
+      if (all) {
+        const members = Array.isArray(all.members) ? all.members.slice() : [];
+        if (!members.includes(userRecord.uid)) members.push(userRecord.uid);
+        applyChatDocument("all_members", {
+          members,
+          memberInfo: { ...(all.memberInfo || {}), [userRecord.uid]: { username } }
+        });
+      }
+    } catch (_) {}
 
     const token = await auth.createCustomToken(userRecord.uid);
-    res.status(201).json({ token, username });
+    res.status(201).json({ token, username, session: issueSession(userRecord.uid, username) });
   } catch (error) {
     console.error("Registration failed:", error.message);
     res.status(500).json({
@@ -847,12 +1183,61 @@ app.post("/api/login", async (req, res) => {
     }
 
     const token = await auth.createCustomToken(uid);
-    res.json({ token, username: userDoc.data().username });
+    const loginName = userData.username || username;
+    setCachedUserName(uid, loginName);
+    res.json({
+      token,
+      username: loginName,
+      session: issueSession(uid, loginName),
+      banned: userData.banned === true
+    });
   } catch (error) {
     console.error("Login failed:", error.message);
     res.status(500).json({
       error: "ログインに失敗しました。"
     });
+  }
+});
+
+// ----------------------------------------------------
+// 🔁 セッション復帰（IDトークンが切れた・サーバーが再起動した・DBが混雑した時）
+//   端末に残した署名つきセッションから、Firebase のログイントークンを発行し直す。
+//   （bcrypt のパスワード照合も Firestore 読み取りも不要 → クォータ枯渇時でもログイン維持）
+// ----------------------------------------------------
+app.post("/api/session/refresh", async (req, res) => {
+  if (!auth) {
+    return res.status(503).json({ error: "認証サービスが利用できません。" });
+  }
+  const verified = verifySession(req.body && req.body.session);
+  if (!verified) {
+    return res.status(401).json({ error: "セッションの有効期限が切れました。もう一度ログインしてください。" });
+  }
+
+  // 停止（BAN）されていないかは、DBが読めるときだけ確認する（読めなくても止めない）
+  let banned = false;
+  let username = verified.username || "";
+  const settings = await getAppSettings();
+  if (Array.isArray(settings.bannedUids) && settings.bannedUids.includes(verified.uid)) banned = true;
+  if (db && !isDbDegraded()) {
+    try {
+      const snap = await dbRead("session.user", () => db.collection("users").doc(verified.uid).get());
+      if (snap.exists) {
+        const d = snap.data() || {};
+        if (d.banned === true) banned = true;
+        if (d.username) username = d.username;
+      }
+    } catch (_) {}
+  }
+  if (banned) {
+    return res.status(403).json({ error: "このアカウントは利用停止中です。", banned: true });
+  }
+
+  try {
+    const token = await auth.createCustomToken(verified.uid);
+    return res.json({ ok: true, token, username, session: issueSession(verified.uid, username) });
+  } catch (e) {
+    noteDbFailure(e, "session.refresh");
+    return res.status(500).json({ error: "セッションの復帰に失敗しました。" });
   }
 });
 
@@ -1170,240 +1555,171 @@ app.get("/api/friends", requireLogin, async (req, res) => {
 // ----------------------------------------------------
 // LINE風機能: トーク一覧 (個人・グループ)
 // ----------------------------------------------------
+// トーク一覧（メモリ上の共有インデックスから組み立てる＝Firestore読み取りを激減）
+function isChatUnreadFor(data, myUid) {
+  if (!data || !data.lastMessage) return false;
+  const lm = data.lastMessage;
+  if (lm.senderUid === myUid || lm.unsent) return false;
+  const msgTime = lm.createdAt && lm.createdAt.toMillis
+    ? lm.createdAt.toMillis()
+    : (typeof lm.createdAt === "number" ? lm.createdAt : (lm.createdAt && lm.createdAt._seconds ? lm.createdAt._seconds * 1000 : 0));
+  const myRead = (data.readStatus && data.readStatus[myUid]) || null;
+  const readTime = myRead && myRead.toMillis
+    ? myRead.toMillis()
+    : (typeof myRead === "number" ? myRead : (myRead && myRead._seconds ? myRead._seconds * 1000 : 0));
+  return msgTime > readTime;
+}
+
 app.get("/api/chats", requireLogin, async (req, res) => {
   if (!db) {
-    return res.status(503).json({ error: "データベースが利用できません。" });
+    return res.status(503).json({ error: "データベースが利用できません。", dbBusy: true });
   }
 
   const myUid = req.user.uid;
 
   try {
-    const snapshot = await db
-      .collection("chats")
-      .where("members", "array-contains", myUid)
-      .get();
+    // チャット全体（数十件）を60秒キャッシュ・全ユーザー共有で読み、あとはメモリで組み立てる。
+    // 以前はリクエストごとに「自分が入っているチャット全件＋3ドキュメント」を読んでいた。
+    let index = await loadChatsIndex(false);
+    if (index.size === 0) index = await loadChatsIndex(true);
 
-    // 改名後も古い名前が出ないよう、現在のユーザー名をまとめて取得
     const names = await getUserNamesMap();
+    const nowTs = admin.firestore.Timestamp.now();
 
-    const chats = [];
-
-    // もこり全員グループ (全ユーザー参加)
-    try {
-      const allMembersRef = db.collection("chats").doc("all_members");
-      let allMembersDoc = await allMembersRef.get();
-      const now = admin.firestore.FieldValue.serverTimestamp();
-
-      if (!allMembersDoc.exists) {
-        const initialAllChat = {
-          type: "group",
-          name: "🐐 もこり全員グループ",
-          description: "もこりに登録している全員が話せる全体グループです",
-          isAllMembers: true,
-          members: [myUid],
-          memberInfo: {
-            [myUid]: { username: "システム", joinedAt: Date.now() }
-          },
-          createdUid: "system",
-          createdAt: now,
-          updatedAt: now,
-          lastMessage: {
-            text: "もこりへようこそ！全員でチャットできるグループです🐐",
-            type: "system",
-            senderUid: "system",
-            senderName: "システム",
-            unsent: false,
-            createdAt: now
-          },
-          lastMessageAt: now,
-          readStatus: {}
-        };
-        await allMembersRef.set(initialAllChat);
-        // 既存の登録者も含めて全員をグループに入れる
-        await ensureAllMembersGroup().catch(() => {});
-        allMembersDoc = await allMembersRef.get();
-      }
-
-      const allData = allMembersDoc.data();
-      const myReadTimestamp = (allData.readStatus && allData.readStatus[myUid]) || null;
-      let hasAllUnread = false;
-      if (allData.lastMessage && allData.lastMessage.senderUid !== myUid && !allData.lastMessage.unsent) {
-        const msgTime = allData.lastMessage.createdAt && allData.lastMessage.createdAt.toMillis
-          ? allData.lastMessage.createdAt.toMillis()
-          : (typeof allData.lastMessage.createdAt === "number" ? allData.lastMessage.createdAt : 0);
-        const readTime = myReadTimestamp && myReadTimestamp.toMillis
-          ? myReadTimestamp.toMillis()
-          : (typeof myReadTimestamp === "number" ? myReadTimestamp : 0);
-        if (msgTime > readTime) hasAllUnread = true;
-      }
-
-      chats.push({
-        id: "all_members",
+    // 🐐 もこり全員グループ（無ければ作る）
+    if (!index.has("all_members")) {
+      const initialAllChat = {
         type: "group",
-        isAllMembers: true,
         name: "🐐 もこり全員グループ",
         description: "もこりに登録している全員が話せる全体グループです",
         isAllMembers: true,
-        members: allData.members || [],
-        memberInfo: freshMemberInfo(allData.memberInfo, names),
-        partnerUid: null,
-        lastMessage: freshSenderName(allData.lastMessage, names),
-        lastMessageAt: allData.lastMessageAt || null,
-        unread: hasAllUnread,
-        announcement: allData.announcement || null,
-        createdAt: allData.createdAt || null
-      });
-
-      // Keepメモ (LINE風 自分専用プライベートメモ)
-      const keepMemoId = `keep_${myUid}`;
-      const keepRef = db.collection("chats").doc(keepMemoId);
-      let keepDoc = await keepRef.get();
-      if (!keepDoc.exists) {
-        await keepRef.set({
-          type: "keep",
-          name: "📌 Keepメモ",
-          description: "自分だけの専用メモ帳です。テキストや画像、リンクを保存できます。",
-          members: [myUid],
-          memberInfo: { [myUid]: { username: "自分", joinedAt: now } },
-          lastMessage: {
-            text: "Keepメモへようこそ！ここに入力した内容は自分だけに保存されます。",
-            type: "system",
-            senderUid: "system",
-            senderName: "Keep",
-            unsent: false,
-            createdAt: now
-          },
-          lastMessageAt: now,
-          readStatus: { [myUid]: now }
-        });
-        keepDoc = await keepRef.get();
-      }
-      const keepData = keepDoc.data();
-      chats.unshift({
-        id: keepMemoId,
-        type: "keep",
-        name: "📌 Keepメモ",
-        description: "自分だけの専用メモ帳",
-        isKeep: true,
         members: [myUid],
-        memberInfo: keepData.memberInfo || {},
-        partnerUid: null,
-        lastMessage: keepData.lastMessage || null,
-        lastMessageAt: keepData.lastMessageAt || null,
-        unread: false,
-        announcement: null,
-        createdAt: keepData.createdAt || null
-      });
-
-      // 🤖 AIアシスタント (自分専用のAIチャットルーム)
-      const aiChatId = `ai_${myUid}`;
-      const aiRef = db.collection("chats").doc(aiChatId);
-      let aiDoc = await aiRef.get();
-      if (!aiDoc.exists) {
-        await aiRef.set({
-          type: "ai",
-          name: "🤖 AIアシスタント",
-          description: "いつでも質問や相談、雑談ができる専用AIです。",
-          isAi: true,
-          members: [myUid, "ai_assistant"],
-          memberInfo: {
-            [myUid]: { username: "あなた", joinedAt: now },
-            "ai_assistant": { username: "AIアシスタント", joinedAt: now, isAi: true }
-          },
-          lastMessage: {
-            text: "こんにちは！何でも聞いてくださいね。質問、雑談、勉強やプログラミングなど何でもお手伝いします！🤖",
-            type: "text",
-            senderUid: "ai_assistant",
-            senderName: "AIアシスタント",
-            unsent: false,
-            createdAt: now
-          },
-          lastMessageAt: now,
-          readStatus: { [myUid]: now },
-          createdAt: now
-        });
-        aiDoc = await aiRef.get();
-      }
-      const aiData = aiDoc.data();
-      const myAiRead = (aiData.readStatus && aiData.readStatus[myUid]) || null;
-      let hasAiUnread = false;
-      if (aiData.lastMessage && aiData.lastMessage.senderUid !== myUid && !aiData.lastMessage.unsent) {
-        const msgTime = aiData.lastMessage.createdAt && aiData.lastMessage.createdAt.toMillis
-          ? aiData.lastMessage.createdAt.toMillis()
-          : (typeof aiData.lastMessage.createdAt === "number" ? aiData.lastMessage.createdAt : 0);
-        const readTime = myAiRead && myAiRead.toMillis
-          ? myAiRead.toMillis()
-          : (typeof myAiRead === "number" ? myAiRead : 0);
-        if (msgTime > readTime) hasAiUnread = true;
-      }
-
-      chats.unshift({
-        id: aiChatId,
-        type: "ai",
-        name: "🤖 AIアシスタント",
-        description: "いつでも質問や相談ができる専用AI",
-        isAi: true,
-        members: [myUid, "ai_assistant"],
-        memberInfo: freshMemberInfo(aiData.memberInfo, names),
-        partnerUid: "ai_assistant",
-        lastMessage: freshSenderName(aiData.lastMessage, names),
-        lastMessageAt: aiData.lastMessageAt || null,
-        unread: hasAiUnread,
-        announcement: null,
-        createdAt: aiData.createdAt || null
-      });
-    } catch (err) {
-      console.warn("全員グループ確認警告:", err.message);
+        memberInfo: { [myUid]: { username: "システム", joinedAt: Date.now() } },
+        createdUid: "system",
+        createdAt: nowTs,
+        updatedAt: nowTs,
+        lastMessage: {
+          text: "もこりへようこそ！全員でチャットできるグループです🐐",
+          type: "system",
+          senderUid: "system",
+          senderName: "システム",
+          unsent: false,
+          createdAt: nowTs
+        },
+        lastMessageAt: nowTs,
+        readStatus: {}
+      };
+      index.set("all_members", initialAllChat);
+      dbWrite("chats.createAllMembers", () => db.collection("chats").doc("all_members").set(initialAllChat)).catch(() => {});
+      ensureAllMembersGroup().catch(() => {});
     }
 
-    for (const doc of snapshot.docs) {
-      if (doc.id === "all_members") continue;
-      const data = doc.data();
+    // 📌 Keepメモ（自分専用）
+    const keepMemoId = `keep_${myUid}`;
+    if (!index.has(keepMemoId)) {
+      const keepDocData = {
+        type: "keep",
+        name: "📌 Keepメモ",
+        description: "自分だけの専用メモ帳です。テキストや画像、リンクを保存できます。",
+        members: [myUid],
+        memberInfo: { [myUid]: { username: "自分", joinedAt: Date.now() } },
+        lastMessage: {
+          text: "Keepメモへようこそ！ここに入力した内容は自分だけに保存されます。",
+          type: "system",
+          senderUid: "system",
+          senderName: "Keep",
+          unsent: false,
+          createdAt: nowTs
+        },
+        lastMessageAt: nowTs,
+        readStatus: { [myUid]: nowTs }
+      };
+      index.set(keepMemoId, keepDocData);
+      dbWrite("chats.createKeep", () => db.collection("chats").doc(keepMemoId).set(keepDocData)).catch(() => {});
+    }
+
+    // 🤖 AIアシスタント（自分専用）
+    const aiChatId = `ai_${myUid}`;
+    if (!index.has(aiChatId)) {
+      const aiDocData = {
+        type: "ai",
+        name: "🤖 AIアシスタント",
+        description: "いつでも質問や相談、雑談ができる専用AIです。",
+        isAi: true,
+        members: [myUid, "ai_assistant"],
+        memberInfo: {
+          [myUid]: { username: "あなた", joinedAt: Date.now() },
+          "ai_assistant": { username: "AIアシスタント", joinedAt: Date.now(), isAi: true }
+        },
+        lastMessage: {
+          text: "こんにちは！何でも聞いてくださいね。質問、雑談、勉強やプログラミングなど何でもお手伝いします！🤖",
+          type: "text",
+          senderUid: "ai_assistant",
+          senderName: "AIアシスタント",
+          unsent: false,
+          createdAt: nowTs
+        },
+        lastMessageAt: nowTs,
+        readStatus: { [myUid]: nowTs },
+        createdAt: nowTs
+      };
+      index.set(aiChatId, aiDocData);
+      dbWrite("chats.createAi", () => db.collection("chats").doc(aiChatId).set(aiDocData)).catch(() => {});
+    }
+
+    const chats = [];
+    const seen = new Set();
+
+    // 自分が入っているチャットだけをメモリ上で抽出
+    for (const [id, data] of index.entries()) {
+      if (!data || seen.has(id)) continue;
+      const members = Array.isArray(data.members) ? data.members : [];
+      const isAll = id === "all_members" || data.isAllMembers === true;
+      const isMine = members.includes(myUid) || isAll;
+      if (!isMine) continue;
+      seen.add(id);
+
       let name = data.name;
       let partnerUid = null;
-
       if (data.type === "direct") {
-        partnerUid = (data.members || []).find((u) => u !== myUid) || myUid;
+        partnerUid = members.find((u) => u !== myUid) || myUid;
         const partnerInfo = data.memberInfo && data.memberInfo[partnerUid];
-        // DMのルーム名は「相手の今の名前」を使う（改名後も古い名前を出さない）
         name = currentUserName(names, partnerUid, partnerInfo ? partnerInfo.username : "ユーザー");
       }
 
-      // 未読判定
-      const myReadTimestamp = (data.readStatus && data.readStatus[myUid]) || null;
-      let hasUnread = false;
-
-      if (
-        data.lastMessage &&
-        data.lastMessage.senderUid !== myUid &&
-        !data.lastMessage.unsent
-      ) {
-        const msgTime = data.lastMessage.createdAt && data.lastMessage.createdAt.toMillis
-          ? data.lastMessage.createdAt.toMillis()
-          : (typeof data.lastMessage.createdAt === "number" ? data.lastMessage.createdAt : 0);
-
-        const readTime = myReadTimestamp && myReadTimestamp.toMillis
-          ? myReadTimestamp.toMillis()
-          : (typeof myReadTimestamp === "number" ? myReadTimestamp : 0);
-
-        if (msgTime > readTime) {
-          hasUnread = true;
-        }
-      }
-
-      chats.push({
-        id: doc.id,
+      const entry = {
+        id,
         type: data.type || "direct",
         name: name || "トーク",
-        members: data.members || [],
+        members,
         memberInfo: freshMemberInfo(data.memberInfo, names),
         partnerUid,
         lastMessage: freshSenderName(data.lastMessage, names),
         lastMessageAt: data.lastMessageAt || null,
-        unread: hasUnread,
+        unread: isChatUnreadFor(data, myUid),
         announcement: data.announcement || null,
         createdAt: data.createdAt || null
-      });
+      };
+
+      if (isAll) {
+        entry.id = "all_members";
+        entry.type = "group";
+        entry.isAllMembers = true;
+        entry.name = data.name || "🐐 もこり全員グループ";
+        entry.description = data.description || "もこりに登録している全員が話せる全体グループです";
+      }
+      if (data.type === "keep") {
+        entry.isKeep = true;
+        entry.name = "📌 Keepメモ";
+        entry.description = "自分だけの専用メモ帳";
+        entry.unread = false;
+        entry.memberInfo = data.memberInfo || {};
+      }
+      if (data.type === "ai") {
+        entry.isAi = true;
+        entry.partnerUid = "ai_assistant";
+      }
+      chats.push(entry);
     }
 
     // ID重複および「全員グループ」の重複を完全に一本化
@@ -1414,17 +1730,10 @@ app.get("/api/chats", requireLogin, async (req, res) => {
     for (const c of chats) {
       if (!c || !c.id || seenChatIds.has(c.id)) continue;
       seenChatIds.add(c.id);
-
-      const isAll = c.id === "all_members" || c.name === "🐐 もこり全員グループ" || c.type === "all" || c.isAllMembers;
-      if (isAll) {
+      if (c.id === "all_members") {
         if (hasAllMembersGroup) continue;
         hasAllMembersGroup = true;
-        c.id = "all_members";
-        c.name = "🐐 もこり全員グループ";
-        c.type = "group";
-        c.isAllMembers = true;
       }
-
       finalChats.push(c);
     }
 
@@ -1441,10 +1750,10 @@ app.get("/api/chats", requireLogin, async (req, res) => {
       return tB - tA;
     });
 
-    return res.json({ chats: finalChats });
+    return res.json({ chats: finalChats, serverTime: Date.now() });
   } catch (error) {
     console.error("トーク一覧取得エラー:", error);
-    return res.status(500).json({ error: "トーク一覧の取得に失敗しました。" });
+    return res.status(500).json({ error: "トーク一覧の取得に失敗しました。", dbBusy: isDbDegraded() });
   }
 });
 
@@ -1469,15 +1778,15 @@ app.post("/api/chats/direct", requireLogin, async (req, res) => {
     }
     const chatId = [myUid, friendUid].sort().join("_");
     const chatRef = db.collection("chats").doc(chatId);
-    const chatDoc = await chatRef.get();
+    const existingData = await getChatDocData(chatId);
 
-    if (chatDoc.exists) {
-      const data = chatDoc.data();
+    if (existingData) {
+      const data = existingData;
       const partnerInfo = data.memberInfo && data.memberInfo[friendUid];
       const names = await getUserNamesMap();
       return res.json({
         chat: {
-          id: chatDoc.id,
+          id: chatId,
           ...data,
           name: currentUserName(names, friendUid, partnerInfo ? partnerInfo.username : "ユーザー"),
           memberInfo: freshMemberInfo(data.memberInfo, names),
@@ -1520,6 +1829,7 @@ app.post("/api/chats/direct", requireLogin, async (req, res) => {
     };
 
     await chatRef.set(newChat);
+    applyChatDocument(chatId, { ...newChat, createdAt: admin.firestore.Timestamp.now(), lastMessageAt: admin.firestore.Timestamp.now() }, false);
 
     return res.status(201).json({
       chat: {
@@ -1595,6 +1905,7 @@ app.post("/api/chats/group", requireLogin, async (req, res) => {
     };
 
     await chatRef.set(newChat);
+    applyChatDocument(chatRef.id, { ...newChat, createdAt: admin.firestore.Timestamp.now(), lastMessageAt: admin.firestore.Timestamp.now() }, false);
 
     await chatRef.collection("messages").add({
       chatId: chatRef.id,
@@ -1629,14 +1940,10 @@ app.get("/api/chats/:chatId", requireLogin, async (req, res) => {
   const myUid = req.user.uid;
 
   try {
-    const chatRef = db.collection("chats").doc(chatId);
-    const chatDoc = await chatRef.get();
-
-    if (!chatDoc.exists) {
+    const data = await getChatDocData(chatId);
+    if (!data) {
       return res.status(404).json({ error: "チャットが見つかりません。" });
     }
-
-    const data = chatDoc.data();
     const isAllMembers = chatId === "all_members" || data.isAllMembers === true;
     if (!isAllMembers && (!data.members || !data.members.includes(myUid))) {
       return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
@@ -1664,7 +1971,7 @@ app.get("/api/chats/:chatId", requireLogin, async (req, res) => {
 
     return res.json({
       chat: {
-        id: chatDoc.id,
+        id: chatId,
         ...data,
         name: name || "トーク",
         memberInfo: freshMemberInfo(data.memberInfo, names),
@@ -1693,9 +2000,8 @@ app.get("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
     // 途中からグループ・全体グループに入ってきたメンバーへの過去ログ保護
     if (db && (chatId === "all_members" || chatId.startsWith("group_") || chatId.startsWith("grp_"))) {
       try {
-        const chatDoc = await db.collection("chats").doc(chatId).get();
-        if (chatDoc.exists) {
-          const cData = chatDoc.data();
+        const cData = await getChatDocData(chatId);
+        if (cData) {
           const myInfo = cData.memberInfo && cData.memberInfo[myUid];
           const myJoinedAt = myInfo && myInfo.joinedAt;
           if (myJoinedAt) {
@@ -1719,7 +2025,21 @@ app.get("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
       messages = messages.map((m) => freshSenderName(m, names));
     }
 
-    return res.json({ messages });
+    // 🚀 変更がないときは本文を返さない（ETag / 304）
+    //    2.5〜3秒ごとのポーリングで毎回250件分の本文を送っていたのが、
+    //    通信量（Render無料枠の5GB/月）とiPhoneの体感速度を圧迫していた。
+    const last = messages.length ? messages[messages.length - 1] : null;
+    const readSig = messages.reduce((acc, m) => acc + ((m.readBy && m.readBy.length) || 0), 0);
+    const sig = `${chatId}:${messages.length}:${last ? last.id : "none"}:${readSig}`;
+    const etag = 'W/"' + crypto.createHash("sha1").update(sig).digest("hex").slice(0, 16) + '"';
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+    const inm = req.headers["if-none-match"];
+    if (inm && inm.split(",").map((s) => s.trim()).includes(etag)) {
+      return res.status(304).end();
+    }
+
+    return res.json({ messages, count: messages.length, serverTime: Date.now() });
   } catch (error) {
     console.error("メッセージ取得エラー:", error);
     return res.status(500).json({ error: "メッセージの取得に失敗しました。" });
@@ -1727,6 +2047,13 @@ app.get("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
 });
 
 // 既読API (個別・グループ・全体・AIチャットの未読通知解除 & 既読者リスト更新)
+//  ⚠ 2026-11-30: 以前は呼ばれるたびに「直近50件を読み直してバッチ更新」していたため、
+//     新しい発言のたびに全員分×50件の読み取りが発生し、無料枠を一気に食っていた。
+//     いまは「メモリ上で未読だった分だけ・最大25件」を書き、チャット本体の
+//     既読時刻も15秒に1回までに絞る（未読バッジはこれで十分消える）。
+const readReceiptThrottle = new Map(); // `${uid}:${chatId}` -> timestamp
+const READ_RECEIPT_MIN_INTERVAL_MS = 15 * 1000;
+
 app.post("/api/chats/:chatId/read", requireLogin, async (req, res) => {
   const chatId = req.params.chatId;
   const myUid = req.user.uid;
@@ -1735,6 +2062,7 @@ app.post("/api/chats/:chatId/read", requireLogin, async (req, res) => {
   try {
     // 1. メモリ内メッセージのreadByを即時更新 (未キャッシュなら取得して同期)
     let updatedCount = 0;
+    const newlyReadIds = [];
     if (!memoryChatMessages.has(chatId)) {
       await getChatMessagesFast(chatId);
     }
@@ -1744,6 +2072,7 @@ app.post("/api/chats/:chatId/read", requireLogin, async (req, res) => {
       if (!m.readBy.includes(myUid)) {
         m.readBy.push(myUid);
         updatedCount++;
+        if (m.id) newlyReadIds.push(m.id);
       }
       if (chatId.startsWith("ai_") && !m.readBy.includes("ai_assistant")) {
         m.readBy.push("ai_assistant");
@@ -1751,32 +2080,33 @@ app.post("/api/chats/:chatId/read", requireLogin, async (req, res) => {
     }
 
     // 2. FirestoreのチャットreadStatusを更新 (未読バッジの即時消去)
-    if (db) {
-      const chatRef = db.collection("chats").doc(chatId);
-      chatRef.set({
-        readStatus: { [myUid]: now }
-      }, { merge: true }).catch(() => {});
+    const throttleKey = `${myUid}:${chatId}`;
+    const lastAt = readReceiptThrottle.get(throttleKey) || 0;
+    const canWriteStatus = updatedCount > 0 || Date.now() - lastAt > READ_RECEIPT_MIN_INTERVAL_MS;
 
-      // メッセージのreadByもバッチ更新 (直近50件)
-      chatRef.collection("messages")
-        .orderBy("createdAt", "desc")
-        .limit(50)
-        .get()
-        .then(snap => {
-          const batch = db.batch();
-          let count = 0;
-          snap.docs.forEach(doc => {
-            const data = doc.data();
-            const readBy = Array.isArray(data.readBy) ? data.readBy : [];
-            if (!readBy.includes(myUid)) {
-              batch.update(doc.ref, {
-                readBy: admin.firestore.FieldValue.arrayUnion(myUid)
-              });
-              count++;
-            }
+    if (db && canWriteStatus) {
+      readReceiptThrottle.set(throttleKey, Date.now());
+      const chatRef = db.collection("chats").doc(chatId);
+      dbWrite("chats.readStatus", () => chatRef.set({
+        readStatus: { [myUid]: now }
+      }, { merge: true })).catch(() => {});
+      // 一覧インデックスにも反映（次回のポーリングで未読が消える）
+      const idxData = chatsIndex.map.get(chatId);
+      if (idxData) {
+        applyChatDocument(chatId, { readStatus: { [myUid]: now } });
+      }
+
+      // 3. メッセージのreadByもバッチ更新（未読だった分だけ・最大25件）
+      const targets = newlyReadIds.slice(-25);
+      if (targets.length > 0) {
+        const batch = db.batch();
+        for (const id of targets) {
+          batch.update(chatRef.collection("messages").doc(id), {
+            readBy: admin.firestore.FieldValue.arrayUnion(myUid)
           });
-          if (count > 0) batch.commit().catch(() => {});
-        }).catch(() => {});
+        }
+        dbWrite("messages.readBy", () => batch.commit()).catch(() => {});
+      }
     }
 
     return res.json({ ok: true, updatedCount });
@@ -1787,21 +2117,31 @@ app.post("/api/chats/:chatId/read", requireLogin, async (req, res) => {
 
 app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
   if (!db) {
-    return res.status(503).json({ error: "データベースが利用できません。" });
+    return res.status(503).json({ error: "データベースが利用できません。", dbBusy: true });
   }
 
   const chatId = req.params.chatId;
   const myUid = req.user.uid;
 
   try {
-    const chatRef = db.collection("chats").doc(chatId);
-    const chatDoc = await chatRef.get();
+    const settings = await getAppSettings();
+    if (settings.maintenance === true) {
+      return res.status(503).json({
+        error: settings.maintenanceMessage || "只今メンテナンス中です。",
+        maintenance: true
+      });
+    }
+    if (chatId === "all_members" && settings.allMembersPostingEnabled === false) {
+      return res.status(403).json({ error: "全員グループへの投稿は管理者が停止しています。" });
+    }
 
-    if (!chatDoc.exists) {
+    const chatRef = db.collection("chats").doc(chatId);
+    const chatData = await getChatDocData(chatId);
+
+    if (!chatData) {
       return res.status(404).json({ error: "チャットが見つかりません。" });
     }
 
-    const chatData = chatDoc.data();
     const isAllMembers = chatId === "all_members";
     if (!isAllMembers && (!chatData.members || !chatData.members.includes(myUid))) {
       return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
@@ -1858,7 +2198,27 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
       createdAt: admin.firestore.FieldValue.serverTimestamp()
     };
 
+    // 🔁 同じ送信が二重に届かないように（通信失敗→自動再送の重複防止）
+    const clientId = String(req.body.clientId || "").slice(0, 60);
+    if (clientId) {
+      if (!sentClientIds.has(chatId)) sentClientIds.set(chatId, new Map());
+      const seen = sentClientIds.get(chatId);
+      const prev = seen.get(clientId);
+      if (prev) {
+        return res.status(200).json({ ok: true, duplicate: true, messageId: prev });
+      }
+    }
+
     const msgDoc = await chatRef.collection("messages").add(messageData);
+    if (clientId) {
+      if (!sentClientIds.has(chatId)) sentClientIds.set(chatId, new Map());
+      const seen = sentClientIds.get(chatId);
+      seen.set(clientId, msgDoc.id);
+      if (seen.size > 200) {
+        const firstKey = seen.keys().next().value;
+        seen.delete(firstKey);
+      }
+    }
     messageCache.delete(chatId);
     const liveMsg = {
       id: msgDoc.id,
@@ -1891,6 +2251,21 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
       },
       lastMessageAt: now,
       [`readStatus.${myUid}`]: now
+    });
+
+    // 一覧インデックスにも即時反映（次のポーリングで読み直さずに済む）
+    applyChatDocument(chatId, {
+      lastMessage: {
+        id: msgDoc.id,
+        senderUid: myUid,
+        senderName: myUsername,
+        text: previewText,
+        type,
+        unsent: false,
+        createdAt: admin.firestore.Timestamp.now()
+      },
+      lastMessageAt: admin.firestore.Timestamp.now(),
+      readStatus: { [myUid]: admin.firestore.Timestamp.now() }
     });
 
     // AIチャットへの投稿なら自動でAIが返答
@@ -1975,7 +2350,14 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
     });
   } catch (error) {
     console.error("メッセージ送信エラー:", error);
-    return res.status(500).json({ error: "メッセージの送信に失敗しました。" });
+    const degraded = isDbDegraded();
+    return res.status(degraded ? 503 : 500).json({
+      error: degraded
+        ? "今サーバーが混み合っています。少し待つと自動で再送されます。"
+        : "メッセージの送信に失敗しました。",
+      dbBusy: degraded,
+      retryable: degraded
+    });
   }
 });
 
@@ -2534,6 +2916,7 @@ app.post("/api/chats/:chatId/members", requireLogin, async (req, res) => {
       members: updatedMembers,
       memberInfo: newMemberInfo
     });
+    applyChatDocument(chatId, { members: updatedMembers, memberInfo: newMemberInfo });
 
     await chatRef.collection("messages").add({
       chatId,
@@ -2564,13 +2947,12 @@ app.post("/api/chats/:chatId/leave", requireLogin, async (req, res) => {
 
   try {
     const chatRef = db.collection("chats").doc(chatId);
-    const chatDoc = await chatRef.get();
+    const chatData = await getChatDocData(chatId);
 
-    if (!chatDoc.exists) {
+    if (!chatData) {
       return res.status(404).json({ error: "チャットが見つかりません。" });
     }
 
-    const chatData = chatDoc.data();
     if (chatData.type !== "group") {
       return res.status(400).json({ error: "グループチャットでのみ退会できます。" });
     }
@@ -2586,6 +2968,7 @@ app.post("/api/chats/:chatId/leave", requireLogin, async (req, res) => {
     await chatRef.update({
       members: updatedMembers
     });
+    applyChatDocument(chatId, { members: updatedMembers });
 
     await chatRef.collection("messages").add({
       chatId,
@@ -2836,6 +3219,16 @@ app.put("/api/users/profile", requireLogin, async (req, res) => {
     // 名前が変わったら、古い名前が残らないようキャッシュ破棄 + 各チャットの表示用データを書き戻す
     if (updateData.username && updateData.username !== (currentData.username || "")) {
       invalidateUserNamesCache();
+      setCachedUserName(myUid, updateData.username);
+      // メモリ上の一覧インデックスにも改名を反映（一覧の名前を即時に）
+      for (const [cid, cdata] of chatsIndex.map.entries()) {
+        if (cdata && cdata.memberInfo && cdata.memberInfo[myUid]) {
+          applyChatDocument(cid, { memberInfo: { [myUid]: { ...cdata.memberInfo[myUid], username: updateData.username } } });
+        }
+        if (cdata && cdata.lastMessage && cdata.lastMessage.senderUid === myUid) {
+          applyChatDocument(cid, { lastMessage: { senderName: updateData.username } });
+        }
+      }
       await syncRenamedUserInChats(myUid, updateData.username).catch(() => {});
     }
 
@@ -7424,9 +7817,12 @@ function warmProxyCache() {
     console.log(`[warm] instagram proxy cache warmed in ${Date.now() - warmedAt}ms`);
   };
   run();
-  // 定期的に温め直す（15分ごと。Metaへのアクセスは1回/15分で済む）
+  // 定期的に温め直す。
+  // ⚠ 2026-11-30: 15分→6時間に延ばした。15分ごとにInstagramのHTMLと最大16本のJS/CSSを
+  //    取りに行くため、無料枠のCPU・通信・Meta側429の温床になっていた。
+  //    （利用者が来たときの初回だけ温まっていればよいので、頻繁に回す必要はない）
   if (!warmTimer) {
-    warmTimer = setInterval(run, 15 * 60 * 1000);
+    warmTimer = setInterval(run, 6 * 60 * 60 * 1000);
     if (warmTimer.unref) warmTimer.unref();
   }
 }
