@@ -1481,11 +1481,13 @@ app.post("/api/session/refresh", async (req, res) => {
   if (db && !isDbDegraded()) {
     try {
       const snap = await dbRead("session.user", () => db.collection("users").doc(verified.uid).get());
-      if (snap.exists) {
-        const d = snap.data() || {};
-        if (d.banned === true) banned = true;
-        if (d.username) username = d.username;
+      if (!snap.exists) {
+        // 退会・削除済みのアカウントは復帰させない（記録が消えている＝本人確認できない）
+        return res.status(401).json({ error: "このアカウントは見つかりません。もう一度ログインしてください。" });
       }
+      const d = snap.data() || {};
+      if (d.banned === true) banned = true;
+      if (d.username) username = d.username;
     } catch (_) {}
   }
   if (banned) {

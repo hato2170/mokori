@@ -258,11 +258,8 @@
     try {
       summary = await apiAdmin("/api/admin/summary");
     } catch (e) {
-      if (e.status === 403 || e.status === 401) {
-        showGate(e.message || "管理者のみ使えます。");
-        return;
-      }
-      toast(e.message);
+      // 権限がない・ログインが切れている・通信できない — どれでも案内を出す
+      showGate(e.status === 403 ? (e.message || "管理者のみ使えます。") : "管理者としてログインし直してください。（" + e.message + "）");
       return;
     }
     document.getElementById("gate").classList.add("hidden");
