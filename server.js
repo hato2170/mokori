@@ -17,6 +17,25 @@ const { generateAiReply, aiErrorText } = require("./lib/ai-reply");
 
 const app = express();
 app.set("trust proxy", 1);
+// 🧯 ずっと返らないリクエストで接続を埋め尽くされないようにする（25秒で打ち切り）
+app.use((req, res, next) => {
+  if (req.path.startsWith("/api/proxy") || req.path.startsWith("/api/tube") || req.path.startsWith("/api/music")) {
+    return next(); // ストリーミング系は長くかかるので除外
+  }
+  const timer = setTimeout(() => {
+    if (!res.headersSent) {
+      try {
+        res.status(503).json({ error: "処理が混み合っています。少し待ってからもう一度試してね。", dbBusy: true, retryable: true });
+      } catch (_) {}
+    }
+  }, 25000);
+  if (timer.unref) timer.unref();
+  const done = () => clearTimeout(timer);
+  res.on("finish", done);
+  res.on("close", done);
+  next();
+});
+
 app.use(express.json({ limit: "15mb", verify: (req, _res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ extended: true, limit: "15mb", verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
@@ -194,11 +213,26 @@ function isDbDegraded() {
   return Boolean(dbHealth.degraded && Date.now() < dbHealth.degradedUntil);
 }
 
-// Firestore の読み取りはそのまま呼ばず、ここを通す（成功/失敗の記録つき）
+// Firestore の読み書きはそのまま呼ばず、ここを通す（成功/失敗の記録＋詰まり対策のタイムアウト）
+//   ・接続が詰まったまま戻らないと、そのリクエストが永久にぶら下がって
+//     アプリ全体が固まる。12秒で打ち切って「混雑」として扱い、自動再試行に回す。
+const DB_TIMEOUT_MS = 12000;
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const e = new Error(`${label || "db"} timed out after ${ms}ms`);
+      e.code = "deadline-exceeded";
+      reject(e);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function dbRead(where, fn) {
   dbHealth.counters.reads++;
   try {
-    const r = await fn();
+    const r = await withTimeout(Promise.resolve().then(fn), DB_TIMEOUT_MS, where);
     noteDbSuccess();
     return r;
   } catch (e) {
@@ -210,7 +244,7 @@ async function dbRead(where, fn) {
 async function dbWrite(where, fn) {
   dbHealth.counters.writes++;
   try {
-    const r = await fn();
+    const r = await withTimeout(Promise.resolve().then(fn), DB_TIMEOUT_MS, where);
     noteDbSuccess();
     return r;
   } catch (e) {
@@ -218,6 +252,59 @@ async function dbWrite(where, fn) {
     throw e;
   }
 }
+
+// 🧹 キャッシュを捨てて作り直す（DBが回復したとき・メモリが苦しいとき）
+function rebuildCaches(reason) {
+  try {
+    console.warn(`[Recovery] rebuilding caches: ${reason}`);
+    chatsIndex = { map: new Map(), at: 0, loading: null };
+    userNamesCache = { map: new Map(), at: 0 };
+    appSettings.at = 0;
+    messageCache.clear();
+    // メッセージは消さずに「次に開いたときDBから取り直す」状態にする
+    memoryChatMessages.clear();
+    readReceiptThrottle.clear();
+    if (db) {
+      loadChatsIndex(true).catch(() => {});
+      getUserNamesMap(true).catch(() => {});
+    }
+  } catch (e) {
+    console.warn("[Recovery] cache rebuild failed:", e.message);
+  }
+}
+
+// 🐕 見張り番: 60秒ごとにDBとイベントループの健康を確認して自動復旧する
+let lastTickAt = Date.now();
+let degradedSince = 0;
+let recoveredAfter = 0;
+setInterval(() => {
+  const now = Date.now();
+  const lag = now - lastTickAt;
+  lastTickAt = now;
+
+  if (isDbDegraded()) {
+    if (!degradedSince) degradedSince = now;
+    // 10分以上続いていたらキャッシュを作り直して再挑戦（回復のきっかけを作る）
+    if (now - degradedSince > 10 * 60 * 1000) {
+      rebuildCaches("db degraded for over 10 minutes");
+      degradedSince = 0;
+    }
+  } else if (degradedSince) {
+    degradedSince = 0;
+    if (db) {
+      rebuildCaches(`db recovered (after ${Math.round((now - recoveredAfter) / 1000)}s)`);
+      recoveredAfter = now;
+    }
+  }
+
+  // イベントループが30秒以上詰まったら、メモリを解放して立て直す
+  if (lag > 30000) {
+    console.warn(`[Recovery] event loop lag ${lag}ms — shedding caches`);
+    memoryChatMessages.clear();
+    messageCache.clear();
+    if (global.gc) { try { global.gc(); } catch (_) {} }
+  }
+}, 60 * 1000).unref?.();
 
 // ====================================================
 // 🔑 端末セッション（合言葉トークン）
@@ -3867,9 +3954,32 @@ app.use('/api/ai', (req, res, next) => {
 
 const port = process.env.PORT || 3000;
 
-process.on("unhandledRejection", (reason, promise) => {
-  console.error("Unhandled Rejection at:", promise, "reason:", reason);
+// 🚨 未処理の例外・Promise拒否でプロセスが「半分死んだ」状態にならないように
+let crashCount = 0;
+let crashWindowStart = Date.now();
+function noteCrash(kind, detail) {
+  const now = Date.now();
+  if (now - crashWindowStart > 10 * 60 * 1000) {
+    crashWindowStart = now;
+    crashCount = 0;
+  }
+  crashCount++;
+  console.error(`[Crash] ${kind}:`, detail);
+  // 短時間に何度も壊れるなら、中途半端に動かさず再起動させる（Renderが自動で立ち上げる）
+  if (crashCount >= 5) {
+    console.error("[Crash] too many failures — restarting process");
+    setTimeout(() => process.exit(1), 300);
+  }
+}
+
+process.on("unhandledRejection", (reason) => {
+  noteCrash("Unhandled Rejection", reason && (reason.stack || reason.message || String(reason)));
 });
+
+process.on("uncaughtException", (error) => {
+  noteCrash("Uncaught Exception", error && (error.stack || error.message || String(error)));
+});
+
 process.on("uncaughtException", (error) => {
   console.error("Uncaught Exception:", error);
 });
@@ -8172,10 +8282,20 @@ app.use((req, res, next) => {
   return res.redirect(307, "/api/proxy?url=" + encodeURIComponent(target) + "&_spa=1");
 });
 
-app.listen(port, () => {
+// 👑 管理画面は同じURL内（/admin）からも開ける
+app.get(["/admin", "/admin/"], (req, res) => {
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.sendFile(path.join(__dirname, "public", "admin.html"));
+});
+
+const httpServer = app.listen(port, () => {
   console.log(`mokori server listening on port ${port}`);
   try { warmProxyCache(); } catch (_) {}
 });
+// 無通信の接続を早めに閉じ、詰まったソケットが溜まらないようにする
+httpServer.keepAliveTimeout = 65000;
+httpServer.headersTimeout = 70000;
+httpServer.requestTimeout = 120000;
 
 // 🔥 Renderの無料枠は再起動が多く、再起動直後の初回アクセスがMetaの429や
 // スロースタートで「Bootloading module failed」の無限スピナーになりやすい。

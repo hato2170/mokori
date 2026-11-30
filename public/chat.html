@@ -1887,6 +1887,21 @@
   const serverFailedAt = Object.create(null);
   let netState = { kind: "", text: "", at: 0 };
   let coldStartUntil = Date.now() + 45000; // 起動直後は復帰待ちを長めに許す
+  // 通信が続けて失敗したときは少しずつ間隔をあける（サーバーを叩き続けない）
+  let netFailures = 0;
+  let netBackoffUntil = 0;
+  function noteNetOk() {
+    if (netFailures > 0) noteNetOkReset();
+  }
+  function noteNetOkReset() {
+    netFailures = 0;
+    netBackoffUntil = 0;
+  }
+  function noteNetFail() {
+    netFailures++;
+    const wait = Math.min(20000, 1500 * Math.pow(1.6, Math.min(6, netFailures)));
+    netBackoffUntil = Date.now() + wait;
+  }
 
   function readServerPref() {
     try { return localStorage.getItem(SERVER_PREF_KEY) || "auto"; } catch (_) { return "auto"; }
@@ -2167,12 +2182,14 @@
         if (res.ok) {
           const newEtag = res.headers.get("ETag");
           if (newEtag) etagStore.set(path, newEtag);
-          if (netState.kind === "bad") showNetStatus("", "");
+          noteNetOk();
+          if (netState.kind === "bad" || netState.text) showNetStatus("", "");
           return data;
         }
 
         // --- DB混雑（クォータ・障害）: どのサーバーでも同じなので切り替えない ---
         if (res.status === 503 && data && data.dbBusy) {
+          noteNetFail();
           const err = new Error(data.error || "今サーバーが混み合っています。");
           err.dbBusy = true;
           err.retryable = true;
@@ -2194,6 +2211,7 @@
         if (err && (err.dbBusy || err.banned)) throw err;
         if (err && err.name === "AbortError") {
           // タイムアウト＝スリープ中の可能性。予備サーバーがあれば切り替える
+          noteNetFail();
           serverFailedAt[activeServer] = Date.now();
           showNetStatus("", "通信が止まっています…再接続しています");
           if (pickNextServer()) continue;
@@ -2203,6 +2221,7 @@
         }
         if (err && (err.status || /ログイン/.test(err.message || ""))) throw err;
         // ネットワーク断（Load failed 等）
+        noteNetFail();
         serverFailedAt[activeServer] = Date.now();
         if (pickNextServer()) continue;
         const e = new Error("サーバーに接続できません。自動で再接続します。");
@@ -2329,6 +2348,9 @@
       if (document.visibilityState === "hidden") return; // バックグラウンド時は省電力・メモリ温存
 
       pollTick++;
+
+      // 通信が続けて失敗している間は少し間隔をあける（回復したら自動で元に戻る）
+      if (Date.now() < netBackoffUntil) return;
 
       // 送信待ちがあれば自動で送り直す
       if (pollTick % 2 === 0) flushOutbox();
