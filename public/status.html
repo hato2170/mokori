@@ -262,6 +262,8 @@
       { y: 416, text: "④ データ基盤" }
     ];
     layers.forEach((l) => {
+      const bg = svgEl("rect", { x: 2, y: l.y - 8, width: 132, height: 12, rx: 3, fill: "#0e1a2e" });
+      svg.appendChild(bg);
       const t = svgEl("text", { x: 6, y: l.y, class: "layer-label" });
       t.textContent = l.text;
       svg.appendChild(t);
