@@ -680,6 +680,9 @@ async function ensureAllMembersGroup() {
     if (data.type !== "group") patch.type = "group";
     if (data.isAllMembers !== true) patch.isAllMembers = true;
 
+    const existingUids = new Set();
+    usersSnap.forEach((uDoc) => existingUids.add(uDoc.id));
+
     for (const uDoc of usersSnap.docs) {
       const uid = uDoc.id;
       const uData = uDoc.data() || {};
@@ -696,6 +699,20 @@ async function ensureAllMembersGroup() {
         memberInfo[uid] = { ...info, username: uname };
         changed = true;
       }
+    }
+
+    // 退会・削除済みアカウントが残っていたら一覧から外す
+    // （users に存在しない uid だけを対象にする。実在ユーザーは絶対に消さない）
+    const prunedMembers = members.filter((uid) => existingUids.has(uid));
+    if (prunedMembers.length !== members.length) {
+      const removed = members.filter((uid) => !existingUids.has(uid));
+      for (const uid of removed) {
+        delete memberInfo[uid];
+        console.log(`[AllMembers] pruned deleted account: ${uid}`);
+      }
+      members.length = 0;
+      members.push(...prunedMembers);
+      changed = true;
     }
 
     if (changed) {
@@ -783,7 +800,13 @@ function applyChatDocument(chatId, data, merge = true) {
     return;
   }
   const next = { ...prev };
+  // 丸ごと差し替える項目（部分マージだと削除したメンバーが残ってしまう）
+  const REPLACE_KEYS = new Set(["members", "memberInfo", "ready", "players"]);
   for (const [k, v] of Object.entries(data)) {
+    if (REPLACE_KEYS.has(k)) {
+      next[k] = v;
+      continue;
+    }
     if (v && typeof v === "object" && !Array.isArray(v) && !(v instanceof Date) && prev[k] && typeof prev[k] === "object" && !Array.isArray(prev[k]) && typeof v.toMillis !== "function" && typeof v._seconds === "undefined") {
       next[k] = { ...prev[k], ...v };
     } else {
@@ -2274,7 +2297,9 @@ app.post("/api/users/delete-account", requireLogin, async (req, res) => {
         const memberInfo = { ...(all.memberInfo || {}) };
         delete memberInfo[myUid];
         await allRef.update({ members, memberInfo });
+        chatsIndex.map.delete("all_members");
         applyChatDocument("all_members", { members, memberInfo });
+        await reloadChatDocIntoIndex("all_members").catch(() => {});
       }
     } catch (_) {}
 
