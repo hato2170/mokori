@@ -24,19 +24,29 @@ class FakeTimestamp {
   static now() { return new FakeTimestamp(Math.floor(Date.now() / 1000), 0); }
   static fromMillis(ms) { return new FakeTimestamp(Math.floor(ms / 1000), (ms % 1000) * 1e6); }
 }
-class FakeFieldValue {
-  constructor(methodName, operand) {
-    this._methodName = "FieldValue." + methodName;
-    this._operand = operand;
-    this._elements = Array.isArray(operand) ? operand : [];
-  }
+// firebase-admin 13 の FieldValue は「中身のない Transform クラス」なので、それを再現する
+class ServerTimestampTransform {
+  constructor() {}
+  toString() { return "ServerTimestampTransform"; }
+}
+class ArrayUnionTransform {
+  constructor(elements) { this.elements = elements; }
+}
+class ArrayRemoveTransform {
+  constructor(elements) { this.elements = elements; }
+}
+class NumericIncrementTransform {
+  constructor(operand) { this.operand = operand; }
+}
+class DeleteTransform {
+  constructor() {}
 }
 const FieldValue = {
-  serverTimestamp: () => new FakeFieldValue("serverTimestamp"),
-  arrayUnion: (...values) => new FakeFieldValue("arrayUnion", values),
-  arrayRemove: (...values) => new FakeFieldValue("arrayRemove", values),
-  increment: (n) => new FakeFieldValue("increment", n),
-  delete: () => new FakeFieldValue("delete")
+  serverTimestamp: () => new ServerTimestampTransform(),
+  arrayUnion: (...values) => new ArrayUnionTransform(values),
+  arrayRemove: (...values) => new ArrayRemoveTransform(values),
+  increment: (n) => new NumericIncrementTransform(n),
+  delete: () => new DeleteTransform()
 };
 const admin = { firestore: { Timestamp: FakeTimestamp, FieldValue } };
 
@@ -85,14 +95,14 @@ function makeRawDb() {
               db.writes++;
               const cur = { ...(store.get(docPath) || {}) };
               for (const [k, v] of Object.entries(patch)) {
-                if (v && v._methodName === "FieldValue.arrayUnion") {
+                if (v instanceof ArrayUnionTransform) {
                   const prev = Array.isArray(cur[k]) ? cur[k] : [];
-                  const add = v._operand || [];
+                  const add = v.elements || [];
                   cur[k] = prev.concat(add.filter((x) => !prev.includes(x)));
-                } else if (v && v._methodName === "FieldValue.serverTimestamp") {
+                } else if (v instanceof ServerTimestampTransform) {
                   cur[k] = FakeTimestamp.now();
-                } else if (v && v._methodName === "FieldValue.increment") {
-                  cur[k] = (Number(cur[k]) || 0) + Number(v._operand || 0);
+                } else if (v instanceof NumericIncrementTransform) {
+                  cur[k] = (Number(cur[k]) || 0) + Number(v.operand || 0);
                 } else {
                   cur[k] = v;
                 }
@@ -326,6 +336,19 @@ test("通常時: Firestoreに書きつつD1にも同じ内容が複製される"
   assert.ok(mirrored, "D1にも複製される");
   assert.strictEqual(mirrored.data.username, "はると");
   assert.strictEqual(mirrored.data.createdAt.__ts, 1700000000000, "Timestampはミリ秒で保存");
+});
+
+test("FieldValue（本物のTransformクラス）もサーバー時刻・配列追加として複製される", async () => {
+  const { d1, rawDb, worker } = fresh();
+  await d1.db.collection("chats").doc("c1").set({ createdAt: FieldValue.serverTimestamp(), readBy: ["a"] });
+  await d1.flushReadQueue();
+  const mirrored = worker.docs.get("chats|c1");
+  assert.ok(mirrored, "D1に入る");
+  assert.strictEqual(typeof mirrored.data.createdAt.__ts, "number", "serverTimestampはミリ秒で保存される（{}にならない）");
+  await d1.db.collection("chats").doc("c1").update({ readBy: FieldValue.arrayUnion("b") });
+  await d1.flushReadQueue();
+  assert.deepStrictEqual(worker.docs.get("chats|c1").data.readBy, ["a", "b"], "arrayUnionもD1に反映される");
+  assert.deepStrictEqual(rawDb.store.get("chats/c1").readBy, ["a", "b"], "Firestore側も同じ");
 });
 
 test("通常時: 読んだドキュメントもD1に写される（読みながら複製）", async () => {

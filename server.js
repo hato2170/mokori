@@ -1461,35 +1461,8 @@ app.post("/api/d1/selftest", async (req, res) => {
         .orderBy("createdAt", "desc").limit(20).get();
       out.checks.d1Messages = msgs.size;
       out.checks.d1MessagesMs = Date.now() - t2;
-      try {
-        const fv = admin.firestore.FieldValue.serverTimestamp();
-        out.checks.fieldValueDiag = {
-          ctor: fv && fv.constructor && fv.constructor.name,
-          method: fv && fv._methodName,
-          keys: fv ? Object.keys(fv) : null,
-          isInstance: Boolean(fv && fv instanceof admin.firestore.FieldValue),
-          proto: fv ? Object.getPrototypeOf(fv) && Object.getPrototypeOf(fv).constructor && Object.getPrototypeOf(fv).constructor.name : null
-        };
-      } catch (e) { out.checks.fieldValueDiag = String(e.message || e); }
-      try {
-        const au = admin.firestore.FieldValue.arrayUnion("x", "y");
-        out.checks.arrayUnionDiag = {
-          ctor: au && au.constructor && au.constructor.name,
-          own: au ? Object.getOwnPropertyNames(au) : null,
-          elements: au && au.elements,
-          operand: au && au.operand
-        };
-        const inc = admin.firestore.FieldValue.increment(3);
-        out.checks.incrementDiag = {
-          ctor: inc && inc.constructor && inc.constructor.name,
-          own: inc ? Object.getOwnPropertyNames(inc) : null,
-          operand: inc && inc.operand
-        };
-      } catch (e) { out.checks.arrayUnionDiag = String(e.message || e); }
       const firstMsg = msgs.docs[0] ? (msgs.docs[0].data() || {}) : {};
       out.checks.messageCreatedAtOk = Boolean(firstMsg.createdAt && typeof firstMsg.createdAt.toMillis === "function");
-      out.checks.messageCreatedAtType = firstMsg.createdAt ? typeof firstMsg.createdAt : "none";
-      out.checks.messageCreatedAtValue = firstMsg.createdAt && firstMsg.createdAt.__ts ? firstMsg.createdAt.__ts : (firstMsg.createdAt && firstMsg.createdAt._seconds !== undefined ? "timestamp" : null);
       out.checks.sampleChatHasMembers = Array.isArray((sampleChat.data() || {}).members);
       out.checks.sampleChatLastMessage = Boolean((sampleChat.data() || {}).lastMessage);
     }
@@ -1501,7 +1474,6 @@ app.post("/api/d1/selftest", async (req, res) => {
     const readBack = await testPath.get();
     out.checks.writeReadBack = Boolean(readBack.exists && readBack.data() && readBack.data().note === "d1 selftest");
     out.checks.writeReadBackHasTimestamp = Boolean(readBack.exists && readBack.data().at && typeof readBack.data().at.toMillis === "function");
-    out.checks.writeReadBackAt = readBack.exists && readBack.data().at ? JSON.stringify(readBack.data().at).slice(0, 160) : null;
     await testPath.delete();
     const afterDelete = await testPath.get();
     out.checks.deleteWorks = !afterDelete.exists;
