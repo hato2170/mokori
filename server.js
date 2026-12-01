@@ -2166,7 +2166,11 @@ app.get("/api/friends", requireLogin, async (req, res) => {
 // ----------------------------------------------------
 // トーク一覧（メモリ上の共有インデックスから組み立てる＝Firestore読み取りを激減）
 // 未読「件数」（以前はバッジが常に「1」だった）
-//   ・メモリにメッセージがあるチャットだけ正確に数えられる。無ければ最低1。
+//   ・メモリにメッセージがあればそこから数える（読み取りゼロ）
+//   ・無いときは Firestore の count()（件数だけを返す集計。課金は1000件で1読み取り）
+//      を20秒キャッシュで使う。開いていないトークでも実数で出すため。
+const unreadCountCache = new Map(); // `${uid}:${chatId}` -> { n, at }
+const UNREAD_COUNT_TTL_MS = 20 * 1000;
 function tsToMs(v) {
   if (!v) return 0;
   if (typeof v === "number") return v;
@@ -2174,18 +2178,37 @@ function tsToMs(v) {
   if (v._seconds) return v._seconds * 1000;
   return 0;
 }
-function unreadCountFor(data, myUid, chatId) {
+async function unreadCountFor(data, myUid, chatId) {
   if (!isChatUnreadFor(data, myUid)) return 0;
   const list = memoryChatMessages.get(chatId);
-  if (!Array.isArray(list) || list.length === 0) return 1;
-  const myReadTs = tsToMs(data.readStatus && data.readStatus[myUid]);
-  let n = 0;
-  for (const m of list) {
-    if (!m || m.unsent) continue;
-    if (m.senderUid === myUid || m.senderUid === "system") continue;
-    if (m.createdAt && tsToMs(m.createdAt) > myReadTs) n++;
+  if (Array.isArray(list) && list.length > 0) {
+    const myReadTs = tsToMs(data.readStatus && data.readStatus[myUid]);
+    let n = 0;
+    for (const m of list) {
+      if (!m || m.unsent) continue;
+      if (m.senderUid === myUid || m.senderUid === "system") continue;
+      if (m.createdAt && tsToMs(m.createdAt) > myReadTs) n++;
+    }
+    return Math.max(1, n);
   }
-  return Math.max(1, n);
+  const key = `${myUid}:${chatId}`;
+  const cached = unreadCountCache.get(key);
+  if (cached && Date.now() - cached.at < UNREAD_COUNT_TTL_MS) return cached.n;
+  try {
+    if (!db) return 1;
+    const col = db.collection("chats").doc(chatId).collection("messages");
+    const myReadTs = tsToMs(data.readStatus && data.readStatus[myUid]);
+    const q = myReadTs > 0
+      ? col.where("createdAt", ">", admin.firestore.Timestamp.fromMillis(myReadTs))
+      : col;
+    const snap = await dbRead("messages.unreadCount", () => q.count().get());
+    const n = Math.max(1, Number((snap.data && snap.data().count) || 1));
+    if (unreadCountCache.size > 500) unreadCountCache.clear();
+    unreadCountCache.set(key, { n, at: Date.now() });
+    return n;
+  } catch (_) {
+    return 1;
+  }
 }
 
 function isChatUnreadFor(data, myUid) {
@@ -2329,7 +2352,7 @@ app.get("/api/chats", requireLogin, async (req, res) => {
         lastMessage: freshSenderName(data.lastMessage, names),
         lastMessageAt: data.lastMessageAt || null,
         unread: isChatUnreadFor(data, myUid),
-        unreadCount: unreadCountFor(data, myUid, id),
+        unreadCount: await unreadCountFor(data, myUid, id),
         announcement: data.announcement || null,
         createdAt: data.createdAt || null
       };
