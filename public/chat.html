@@ -2335,7 +2335,10 @@
         level: cfg.statusLevel || "info"
       };
       try { localStorage.setItem("mokori_status_cache", JSON.stringify(cfg)); } catch (_) {}
-      if (cfg.dbDegraded && !adminStatus.active) {
+      if (cfg.d1FallbackActive && cfg.quotaMessage && !adminStatus.active) {
+        // ☁️ 1日5万読み取りの上限に達して、D1の予備データで動いているとき
+        showNetStatus("", cfg.quotaMessage);
+      } else if (cfg.dbDegraded && !adminStatus.active) {
         showNetStatus("", "いまデータベースが混み合っています。送信は自動で再送されます。");
       } else {
         applyAdminStatusBanner();
