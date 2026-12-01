@@ -463,11 +463,11 @@ async function getChatMessagesFast(chatId) {
     // ⚠️ 以前は asc + limit で「古い順に250件」を取っていたため、250件を超えたトークでは
     //    新しいメッセージ（今日の会話）が画面に出なくなっていた。最新250件を取ってから
     //    昇順に直す（＝常に直近の会話が見える）。
-    const snapshot = await db.collection("chats").doc(chatId)
+    const snapshot = await dbRead("messages.fast", () => db.collection("chats").doc(chatId)
       .collection("messages")
       .orderBy("createdAt", "desc")
       .limit(MAX_MEM_MESSAGES)
-      .get();
+      .get());
     const msgs = [];
     snapshot.forEach(doc => {
       msgs.push({ id: doc.id, ...doc.data() });
