@@ -111,8 +111,9 @@
   <svg id="topology" viewBox="0 0 360 430" role="img" aria-label="mokoriのシステム構成図"></svg>
   <div class="legend">
     <span><i class="lamp-chip blue"></i>青: 正常 (HTTP 200 / DB OK)</span>
-    <span><i class="lamp-chip yellow"></i>黄: 起動中・混雑 (Cold Start / Degraded)</span>
+    <span><i class="lamp-chip yellow"></i>黄: 起動中・混雑 / 予備の節約停止中（故障ではありません）</span>
     <span><i class="lamp-chip red"></i>赤: 停止・エラー (5xx / Quota / Unreachable)</span>
+    <span><i class="lamp-chip gray"></i>グレー: 未確認</span>
   </div>
 </div>
 
@@ -134,6 +135,7 @@
 
 <div class="foot">
   ・自動更新は30秒ごと。赤/黄の項目は表示のたびに再確認します。<br>
+  ・予備サーバー（mokori02）は750時間枠の節約のため、普段は停止しています。必要なときだけRenderからResumeしてください（止まっているのは故障ではありません）。<br>
   ・このページはもこり専用です（みゃーじゅう・北里・放射線クイズはここには出しません）。<br>
   ・PageSpeed や CDN の状態ではなく、いまこのブラウザから実際に届いているかを測っています。
 </div>
@@ -143,12 +145,44 @@
   // このページは mokori01 自身が配信しているので、APIは同じドメインの相対パスで叩く
   const B = {
     mokori: "",
+    mokori02: "https://mokori02.onrender.com",
     filterexit: "https://filterexit.onrender.com",
     // もこりが落ちていても読める「緊急お知らせ」の置き場所
     admin: "https://mokori-admin.onrender.com"
   };
 
   const state = { running: false, services: {}, health: null, config: null, adminNotice: null, checkedAt: null };
+
+  // ---------- 予備サーバー（mokori02） ----------
+  //   750時間枠の節約のため、普段は Stop（Suspend）しておく。
+  //   停止中は /api/health が 503 を返すが、これは故障ではないので赤にしない。
+  //   ※ 生きているスリープ中のサービスを叩くと起こして時間を食うため、
+  //     「本体が赤（停止）」か「予備を確認」を押したときだけ実際に測る。
+  const STANDBY = {
+    url: B.mokori02,
+    dashboard: "https://dashboard.render.com/web/srv-dc6oiedg1s2s73d92ke0"
+  };
+  let standby = { checked: false, r: null, busy: false, wanted: false };
+
+  function standbyInfo() {
+    const r = standby.r;
+    if (!standby.checked || !r) {
+      return {
+        lamp: "gray", text: "予備待機（節約のため停止中）", short: "予備（停止中）",
+        note: "普段は停止しています。「予備を確認」かRenderからResumeで戻せます"
+      };
+    }
+    if (r.ok) {
+      return { lamp: "blue", text: "稼働中（待機）", short: "稼働中（待機）", note: "起動したままにすると750時間枠を消費します" };
+    }
+    if (r.status === 0) {
+      return { lamp: "gray", text: "未接続（確認できません）", short: "予備（未確認）", note: "本体が落ちているときは予備の状態も確認できません" };
+    }
+    return {
+      lamp: "yellow", text: "予備待機（節約停止中）", short: "予備（停止中）",
+      note: "故障ではありません。必要になったらResumeで1分ほどで復帰します（HTTP " + r.status + "）"
+    };
+  }
 
   // ---------- 計測 ----------
   async function probe(url, opts = {}) {
@@ -187,7 +221,7 @@
       const q = encodeURIComponent(url);
       const via = await probe("/api/probe?url=" + q, { json: true, timeout: 25000 });
       if (via.ok && via.body && typeof via.body.status !== "undefined") {
-        return { ok: via.body.ok, status: via.body.status, ms: via.body.ms, body: null, via: "probe" };
+        return { ok: via.body.ok, status: via.body.status, ms: via.body.ms, body: null, suspended: via.body.suspended === true, via: "probe" };
       }
     } catch (_) {}
     const reach = await probe(url, { ...opts, mode: "no-cors" });
@@ -213,8 +247,9 @@
     { id: "client", x: 12, y: 26, w: 168, h: 44, label: "Client (iPhone / iPad)", sub: "Safari / ログイン", link: null },
     { id: "sw", x: 188, y: 26, w: 160, h: 44, label: "Service Worker", sub: "offline.html / cache", link: null },
 
-    { id: "mokori", x: 12, y: 132, w: 168, h: 44, label: "mokori01", sub: "Render Web Service", link: B.mokori + "/" },
-    { id: "filterexit", x: 188, y: 132, w: 160, h: 44, label: "filterexit", sub: "予備API・避難先", link: B.filterexit },
+    { id: "mokori", x: 8, y: 132, w: 108, h: 44, label: "mokori01", sub: "Render 本体", link: B.mokori + "/" },
+    { id: "mokori02", x: 124, y: 132, w: 108, h: 44, label: "mokori02", sub: "予備（普段は停止）", subId: "sub-mokori02", link: null },
+    { id: "filterexit", x: 240, y: 132, w: 112, h: 44, label: "filterexit", sub: "避難先API", link: B.filterexit },
 
     { id: "api", x: 12, y: 248, w: 168, h: 44, label: "mokori01 /api/*", sub: "REST / session / probe", link: B.mokori + "/api/health" },
     { id: "settings", x: 188, y: 248, w: 160, h: 34, label: "登録・メンテ設定", sub: "/api/config", link: B.mokori + "/api/config" },
@@ -225,7 +260,7 @@
 
   const LINKS = [
     ["client", "mokori"], ["sw", "mokori"],
-    ["filterexit", "api"], ["mokori", "api"],
+    ["filterexit", "api"], ["mokori", "api"], ["mokori02", "api"],
     ["api", "auth"], ["api", "fs"]
   ];
 
@@ -281,6 +316,7 @@
 
       const sub = svgEl("text", { x: n.x + 22, y: n.y + (n.h >= 40 ? 32 : 27), class: "node-sub" });
       sub.textContent = n.sub;
+      if (n.subId) sub.setAttribute("id", n.subId);
       g.appendChild(sub);
 
       const lamp = svgEl("circle", { cx: n.x + 12, cy: n.y + (n.h >= 40 ? 22 : 17), r: 5, class: "lamp" });
@@ -311,9 +347,13 @@
 
   function updateLamps() {
     const s = state.services;
+    const st = standbyInfo();
     setLamp("client", "blue");
     setLamp("sw", "blue");
     setLamp("mokori", s.mokori ? s.mokori.lamp : "gray");
+    setLamp("mokori02", st.lamp);
+    const subEl = document.getElementById("sub-mokori02");
+    if (subEl) subEl.textContent = st.short;
     setLamp("api", s.mokori ? s.mokori.lamp : "gray");
     setLamp("settings", s.config ? "blue" : (s.mokori ? s.mokori.lamp : "gray"));
     setLamp("filterexit", s.filterexit ? s.filterexit.lamp : "gray");
@@ -338,6 +378,38 @@
     return div;
   }
 
+  // 予備サーバーの行（普段は停止していても「異常」に見せない）
+  function standbyRowEl(info) {
+    const div = document.createElement("div");
+    div.className = "row";
+    div.innerHTML =
+      '<i class="lamp-chip ' + info.lamp + '"></i>' +
+      '<div class="name"><b>予備サーバー（mokori02）</b>' +
+      '<span>' + info.text + '</span>' +
+      '<span style="color:#6f86a3;">' + info.note + '</span>' +
+      '<span style="color:#6f86a3;"><a href="' + STANDBY.dashboard + '" target="_blank" rel="noopener">Renderで開く（Resume／Stop）</a></span></div>' +
+      '<div class="meta"><button class="btn" id="standbyCheckBtn" style="padding:6px 9px;font-size:11px;"' +
+      (standby.busy ? ' disabled' : '') + '>' + (standby.busy ? "確認中…" : "予備を確認") + '</button></div>';
+    const b = div.querySelector("#standbyCheckBtn");
+    if (b) b.addEventListener("click", () => { standby.checked = false; standby.wanted = true; probeStandby(); });
+    return div;
+  }
+
+  async function probeStandby(render = true) {
+    if (standby.busy) return;
+    standby.busy = true;
+    const r = await probeSmart(STANDBY.url + "/api/health", { timeout: 20000 });
+    standby = { checked: true, r, busy: false, wanted: standby.wanted };
+    if (render) renderAll();
+  }
+
+  function renderAll() {
+    renderTopology();
+    renderRows();
+    renderSummary();
+    renderNotice();
+  }
+
   function renderRows() {
     const box = document.getElementById("rows");
     const sbox = document.getElementById("settingRows");
@@ -348,6 +420,8 @@
 
     box.appendChild(rowFor("もこり本体（mokori01）", "Render Web Service / /api/health", s.mokori, B.mokori + "/",
       h ? ("Uptime " + Math.round((h.uptimeSec || 0) / 60) + "分 / 版 " + (h.stability || "-")) : ""));
+
+    box.appendChild(standbyRowEl(standbyInfo()));
 
     box.appendChild(rowFor("メッセージ保存（Firestore）", "DB Reads/Writes・エラー数・レイテンシ", h ? {
       lamp: dbLamp(),
@@ -404,6 +478,16 @@
     } else {
       title.innerHTML = '<i class="lamp-chip blue"></i> ✅ もこりは正常に動いています';
       detail.textContent = "本体・DB・ログイン・予備APIの全 " + blue + " 件が正常です。";
+    }
+
+    // 予備サーバー（mokori02）の一言。普段は節約のため停止しているだけ。
+    const st = standbyInfo();
+    if (standby.checked && st.lamp === "yellow") {
+      detail.textContent += " 予備サーバー（mokori02）は節約のため停止中です（故障ではありません）。" +
+        (red > 0 ? " 本体が止まっているあいだは自動切替が働かないので、Renderで mokori02 をResumeしてください。"
+                 : " 必要なときは「予備を確認」かRenderからResumeで戻せます。");
+    } else if (standby.checked && st.lamp === "blue") {
+      detail.textContent += " 予備サーバー（mokori02）も起動中です（常時起動は750時間枠を消費します）。";
     }
   }
 
@@ -472,10 +556,14 @@
       filterexit: mk(fle, "static")
     };
 
-    renderTopology();
-    renderRows();
-    renderSummary();
-    renderNotice();
+    // 予備（mokori02）は普段は停止している（750時間枠の節約）。
+    // スリープ中のサービスを叩くと起こして時間を食うので、実際に測るのは
+    // 「最初の一回」「本体が赤（停止）」「予備を確認」を押したときだけ。
+    if (!standby.checked || state.services.mokori.lamp === "red") {
+      await probeStandby(false);
+    }
+
+    renderAll();
     state.checkedAt = new Date();
     document.getElementById("updatedAt").textContent =
       "最終チェック: " + state.checkedAt.toLocaleTimeString("ja-JP") + "（30秒ごとに自動更新）";

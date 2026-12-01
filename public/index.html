@@ -298,15 +298,58 @@
       if (mirrorHint) mirrorHint.hidden = true;
     }
 
+    // 予備サーバーがいま生きているかを確かめる。
+    //   予備（mokori02）は普段は節約のため停止しているので、止まっているときに
+    //   押すと 503 になるリンクを出さないようにする。
+    //   （生きているスリープ中の予備も叩くと起きるので、結果は60秒キャッシュする）
+    let mirrorAliveCache = { at: 0, list: [] };
+
+    async function probeMirrorAlive(base) {
+      // まず本体（同じサーバー）に代わりに確かめてもらう（ブラウザにCORSエラーを出さない）
+      try {
+        const r = await fetch("/api/probe?url=" + encodeURIComponent(base + "/api/health") + "&json=1", { cache: "no-store" });
+        if (r.ok) {
+          const j = await r.json();
+          if (j && typeof j.status !== "undefined") {
+            return j.ok === true && j.status === 200 && j.body && j.body.app === "mokori";
+          }
+        }
+      } catch (_) {}
+      // 本体ごと落ちているときは直接
+      return probeMirror(base);
+    }
+
+    async function liveMirrors() {
+      if (mirrorAliveCache.at && Date.now() - mirrorAliveCache.at < 60000) return mirrorAliveCache.list;
+      const list = mirrorCandidates();
+      const alive = [];
+      await Promise.all(list.map(async (base) => { if (await probeMirrorAlive(base)) alive.push(base); }));
+      mirrorAliveCache = { at: Date.now(), list: alive };
+      return alive;
+    }
+
     // 失敗したときにだけ「予備サーバーで試す」リンクを出す
-    function showMirrorHint(username) {
+    async function showMirrorHint(username) {
       const list = mirrorCandidates();
       if (!list.length || !mirrorLink || !mirrorHint) return;
-      let host = list[0];
-      try { host = new URL(list[0]).hostname; } catch (_) {}
-      mirrorLink.textContent = "予備サーバー（" + host + "）で試す";
-      mirrorLink.href = list[0] + "/?hop=1" + (username ? "&u=" + encodeURIComponent(username) : "");
       mirrorHint.hidden = false;
+      mirrorLink.removeAttribute("href");
+      mirrorLink.style.textDecoration = "none";
+      mirrorLink.style.color = "#b0ada4";
+      mirrorLink.textContent = "予備サーバーを確認しています…";
+      const alive = await liveMirrors();
+      const base = alive[0];
+      if (!base) {
+        // 予備は節約のため停止中。押すと 503 になるのでリンクにはしない
+        mirrorLink.textContent = "予備サーバーは現在 節約停止中です（少し待ってからもう一度試してね）";
+        return;
+      }
+      let host = base;
+      try { host = new URL(base).hostname; } catch (_) {}
+      mirrorLink.textContent = "予備サーバー（" + host + "）で試す";
+      mirrorLink.href = base + "/?hop=1" + (username ? "&u=" + encodeURIComponent(username) : "");
+      mirrorLink.style.textDecoration = "underline";
+      mirrorLink.style.color = "#806254";
     }
 
     async function probeMirror(base) {

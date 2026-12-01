@@ -44,6 +44,7 @@
 
     <button onclick="retryNow()">もう一度つなぐ</button>
     <button class="ghost" id="mirrorBtn" style="display:none;">予備サーバーで開く</button>
+    <p class="muted" id="mirrorNote" hidden style="margin-top:-2px;"></p>
     <p class="muted">何度も失敗するときは、時間をおいてから開いてください。</p>
   </div>
   <script>
@@ -105,12 +106,37 @@
         }
       } catch (_) {}
     })();
-    const mirrors = readJSON("mokori_mirror_cache", []);
-    if (mirrors && mirrors.length) {
+    // 予備サーバーは「いま本当に開ける」ときだけボタンを出す。
+    //   予備（mokori02）は普段は節約のため停止しているので、キャッシュに残っていても
+    //   押すと 503 になる。実際に /api/health が返ったときだけ案内する。
+    (async function offerMirrorIfAlive() {
       const btn = document.getElementById("mirrorBtn");
-      btn.style.display = "block";
-      btn.addEventListener("click", () => { location.href = mirrors[0]; });
-    }
+      const note = document.getElementById("mirrorNote");
+      const cached = readJSON("mokori_mirror_cache", []);
+      const list = (Array.isArray(cached) ? cached : []).filter(Boolean).slice(0, 2);
+      for (const base of list) {
+        try {
+          const c = new AbortController();
+          const t = setTimeout(() => c.abort(), 7000);
+          const res = await fetch(base + "/api/health", { cache: "no-store", signal: c.signal });
+          clearTimeout(t);
+          if (res.ok) {
+            const j = await res.json().catch(() => null);
+            if (j && j.app === "mokori") {
+              btn.style.display = "block";
+              btn.textContent = "予備サーバーで開く";
+              btn.addEventListener("click", () => { location.href = base + "/"; });
+              return;
+            }
+          }
+        } catch (_) {}
+      }
+      btn.style.display = "none";
+      if (note) {
+        note.hidden = false;
+        note.textContent = "予備サーバーは現在 節約停止中です。本体が戻ってから開いてください。";
+      }
+    })();
     function retryNow() { location.reload(); }
     // つながったらすぐ戻す
     (async function watch() {

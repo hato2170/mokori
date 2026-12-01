@@ -2020,6 +2020,21 @@
   const REQUIRED_STABILITY = 2;
 
   async function probeServer(url) {
+    // 画面のコンソールにCORSエラーを残さないよう、まず同じサーバーに代わりに聞いてもらう。
+    // （予備は普段は停止していて 503 を返すため、直接叩くとCORSのエラーが大量に出る）
+    if (url) {
+      try {
+        const r = await fetch("/api/probe?url=" + encodeURIComponent(url + "/api/health") + "&json=1", { cache: "no-store" });
+        if (r.ok) {
+          const p = await r.json();
+          if (p && typeof p.status !== "undefined") {
+            // 「今と同じ世代のAPI」を返すことだけ確認できたサーバーにしか切り替えない
+            return p.ok === true && p.status === 200 && p.body && p.body.app === "mokori" &&
+              Number(p.body.stability) >= REQUIRED_STABILITY;
+          }
+        }
+      } catch (_) {}
+    }
     try {
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 7000);
@@ -2071,6 +2086,8 @@
         if (prefNow && prefNow !== "auto" && ok.includes(prefNow)) keep.unshift(prefNow);
         serverCandidates = [...new Set(keep)];
         if (!serverCandidates.includes(activeServer)) activeServer = serverCandidates[0] || "";
+        // オフライン画面の「予備で開く」が 503 のURLを指さないよう、生きているものだけ保存する
+        try { localStorage.setItem("mokori_mirror_cache", JSON.stringify(serverCandidates.filter(Boolean))); } catch (_) {}
       })();
     }
   }

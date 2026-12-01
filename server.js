@@ -1222,7 +1222,7 @@ app.options("/api/health", (req, res) => { allowStatusCors(req, res); res.status
 //   ブラウザから直接読めないサイト（CORS非対応のStatic Siteなど）を、
 //   サーバー側から取得して状態と応答時間だけ返す。社内の既知ホストだけ許可。
 const PROBE_ALLOWED_HOSTS = [
-  "mokori01.onrender.com", "myyajuu01.onrender.com", "usa-1192.onrender.com",
+  "mokori01.onrender.com", "mokori02.onrender.com", "myyajuu01.onrender.com", "usa-1192.onrender.com",
   "filterexit.onrender.com", "myyajuu-ai-worker.harumei-260329.workers.dev",
   "radiation-quiz.onrender.com", "radiation-quiz.pages.dev",
   "future-kitasato-ai-gemini.onrender.com", "mokori.onrender.com"
@@ -1247,9 +1247,29 @@ app.get("/api/probe", async (req, res) => {
       headers: { "User-Agent": "mokori-status-probe/1.0" },
       signal: AbortSignal.timeout(20000)
     });
-    // 本文は読まずに捨てる（通信量を増やさない）
-    try { await r.arrayBuffer(); } catch (_) {}
-    return res.json({ ok: r.ok, status: r.status, ms: Date.now() - t0 });
+    // 本文は基本読まずに捨てる（通信量を増やさない）。
+    // ただしエラー(5xx)のときだけ、先頭だけ見て「オーナーによる一時停止」かを判定する。
+    // 予備サーバー(mokori02)は普段 Suspend しているので、status.html が
+    // 「故障（赤）」ではなく「予備待機・節約停止中（黄）」と出せるようにするため。
+    // &json=1 のときだけ JSON の本文も返す（予備の「世代」を確かめる用・小さい /api/health のみ）。
+    const wantJson = String(req.query.json || "") === "1";
+    let suspended = false;
+    let body = null;
+    if (!r.ok && r.status >= 500) {
+      try {
+        const text = await r.text();
+        suspended = /suspend/i.test(String(text || "").slice(0, 2000));
+      } catch (_) {}
+    } else if (wantJson) {
+      try {
+        const ct = r.headers.get("content-type") || "";
+        if (ct.includes("application/json")) body = await r.json();
+        else { try { await r.arrayBuffer(); } catch (_) {} }
+      } catch (_) {}
+    } else {
+      try { await r.arrayBuffer(); } catch (_) {}
+    }
+    return res.json({ ok: r.ok, status: r.status, ms: Date.now() - t0, suspended, body });
   } catch (e) {
     return res.json({ ok: false, status: 0, ms: Date.now() - t0, error: String(e.name || e.message || "error") });
   }
