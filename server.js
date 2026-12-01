@@ -1254,9 +1254,11 @@ app.get("/api/health", (req, res) => {
     dbDegraded: isDbDegraded(),
     dbReason: dbHealth.reason || "",
     // 1日上限に達したときの日本語の案内（画面に出す用）
-    dbMessage: dbHealth.reason === "quota"
-      ? "1日の読み取り上限（5万回）に達しました。D1の予備データで自動運転中です。"
-      : (dbHealth.reason ? "データベースが混み合っています。少し待つと自動で戻ります。" : ""),
+    dbMessage: (d1 && d1.isActive())
+      ? "1日の読み取り上限（5万回）に達したため、予備のデータベース（D1）で自動運転中です。メッセージはそのまま送れます。"
+      : (dbHealth.reason === "quota"
+        ? "1日の読み取り上限（5万回）に達しました。D1の予備データで自動運転中です。"
+        : (dbHealth.reason ? "データベースが混み合っています。少し待つと自動で戻ります。" : "")),
     // ☁️ D1ミラー（Cloudflare D1）の状態
     ...(d1 ? d1.status() : { d1Configured: false, d1FallbackActive: false }),
     uptimeSec: Math.round((Date.now() - dbHealth.startedAt) / 1000),
@@ -1504,16 +1506,20 @@ app.post("/api/d1/cleanup-user", async (req, res) => {
   if (!db || !auth) return res.status(503).json({ ok: false, error: "firebase not ready" });
   const username = String((req.body && req.body.username) || "").trim();
   if (!username) return res.status(400).json({ ok: false, error: "username required" });
+  // 検証用の名前（d1test / d1chk / d1e2e / test〜）だけを対象にする（本物のアカウントを触れない）
+  if (!/^(d1test|d1chk|d1e2e|test[a-z0-9])/i.test(username)) {
+    return res.status(403).json({ ok: false, error: "テスト用の名前（d1test... / d1chk... / test...）だけ削除できます。" });
+  }
   const out = { ok: true, username, steps: [] };
   try {
     const key = normalizeUsernameKey(username);
     let uid = null;
     for (const k of [String(username).toLowerCase(), key]) {
-      const snap = await d1.rawDb.collection("usernames").doc(k).get().catch(() => null);
+      const snap = await db.collection("usernames").doc(k).get().catch(() => null);
       if (snap && snap.exists && snap.data().uid) { uid = snap.data().uid; break; }
     }
     if (!uid) {
-      const q = await d1.rawDb.collection("users").where("username", "==", username).limit(1).get().catch(() => null);
+      const q = await db.collection("users").where("username", "==", username).limit(1).get().catch(() => null);
       if (q && !q.empty) uid = q.docs[0].id;
     }
     if (!uid) return res.status(404).json({ ok: false, error: "user not found", username });
@@ -1521,16 +1527,16 @@ app.post("/api/d1/cleanup-user", async (req, res) => {
 
     for (const id of [`keep_${uid}`, `ai_${uid}`]) {
       try {
-        const msgs = await d1.rawDb.collection("chats").doc(id).collection("messages").limit(300).get();
-        const batch = d1.rawDb.batch();
+        const msgs = await db.collection("chats").doc(id).collection("messages").limit(300).get();
+        const batch = db.batch();
         msgs.forEach((m) => batch.delete(m.ref));
-        batch.delete(d1.rawDb.collection("chats").doc(id));
+        batch.delete(db.collection("chats").doc(id));
         await batch.commit();
         out.steps.push("deleted chat " + id);
       } catch (_) {}
     }
     try {
-      const allRef = d1.rawDb.collection("chats").doc("all_members");
+      const allRef = db.collection("chats").doc("all_members");
       const allSnap = await allRef.get();
       if (allSnap.exists) {
         const data = allSnap.data() || {};
@@ -1542,9 +1548,9 @@ app.post("/api/d1/cleanup-user", async (req, res) => {
       }
     } catch (_) {}
     for (const k of [String(username).toLowerCase(), key]) {
-      await d1.rawDb.collection("usernames").doc(k).delete().catch(() => {});
+      await db.collection("usernames").doc(k).delete().catch(() => {});
     }
-    await d1.rawDb.collection("users").doc(uid).delete().catch(() => {});
+    await db.collection("users").doc(uid).delete().catch(() => {});
     out.steps.push("deleted user doc + usernames");
     await auth.deleteUser(uid).catch((e) => { out.steps.push("auth delete: " + e.message); });
     out.steps.push("auth deleteUser done");

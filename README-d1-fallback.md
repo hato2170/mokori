@@ -80,6 +80,27 @@ curl -s -X POST https://mokori01.onrender.com/api/d1/selftest \
 D1とFirestoreの件数、D1からの読み取り時間、書き込み→読み直し→削除の確認、
 現在のモードを JSON で返します（個人情報は含みません）。
 
+オプション:
+
+| body | 説明 |
+| --- | --- |
+| `{"backfill":true}` | Firestoreの既存データをD1へ一括複製（初回・再同期） |
+| `{"seconds":120}` | その秒数だけ疑似的にD1モードへ入る（既定120秒） |
+| `{"force":false}` | モードを切り替えずに状態だけ調べる |
+
+## 検証用アカウントの後片付け（テスト用の名前だけ）
+
+```bash
+curl -s -X POST https://mokori01.onrender.com/api/d1/cleanup-user \
+  -H "x-d1-key: $D1_MIRROR_SECRET" -H "content-type: application/json" \
+  -d '{"username":"d1testxxxxx"}'
+```
+
+`d1test…` / `d1chk…` / `d1e2e…` / `test…` で始まる名前だけ消せます
+（本物のアカウントに触れないようにするため）。削除範囲は「そのアカウントの
+ユーザー情報・ログイン情報・自分専用ルーム（keep/ai）」だけで、
+みんなのトークやメッセージは消しません。
+
 ## 注意点
 
 - 写真データなど1件が900KBを超えるドキュメントは D1 に複製しません
@@ -88,3 +109,4 @@ D1とFirestoreの件数、D1からの読み取り時間、書き込み→読み�
   サーバー内のメモリキャッシュが効くので、この範囲に収まります。
 - Worker のソースは `work/d1mirror/worker.js`（Cloudflare側）で、
   `repo_mokori` には含めていません（APIトークンで Worker へ直接デプロイ）。
+- テスト: `node tests/d1-fallback.test.js`（FirestoreとD1をメモリで再現した13ケース、ネット不要）
