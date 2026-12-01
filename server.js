@@ -19,8 +19,8 @@ const app = express();
 app.set("trust proxy", 1);
 // 🧯 ずっと返らないリクエストで接続を埋め尽くされないようにする（25秒で打ち切り）
 app.use((req, res, next) => {
-  if (req.path.startsWith("/api/proxy") || req.path.startsWith("/api/tube") || req.path.startsWith("/api/music")) {
-    return next(); // ストリーミング系は長くかかるので除外
+  if (req.path.startsWith("/api/proxy") || req.path.startsWith("/api/tube") || req.path.startsWith("/api/music") || req.path.startsWith("/api/d1/") || req.path.startsWith("/api/admin/d1")) {
+    return next(); // ストリーミング系・D1の一括同期は長くかかるので除外
   }
   const timer = setTimeout(() => {
     if (!res.headersSent) {
@@ -1461,6 +1461,10 @@ app.post("/api/d1/selftest", async (req, res) => {
         .orderBy("createdAt", "desc").limit(20).get();
       out.checks.d1Messages = msgs.size;
       out.checks.d1MessagesMs = Date.now() - t2;
+      const firstMsg = msgs.docs[0] ? (msgs.docs[0].data() || {}) : {};
+      out.checks.messageCreatedAtOk = Boolean(firstMsg.createdAt && typeof firstMsg.createdAt.toMillis === "function");
+      out.checks.messageCreatedAtType = firstMsg.createdAt ? typeof firstMsg.createdAt : "none";
+      out.checks.messageCreatedAtValue = firstMsg.createdAt && firstMsg.createdAt.__ts ? firstMsg.createdAt.__ts : (firstMsg.createdAt && firstMsg.createdAt._seconds !== undefined ? "timestamp" : null);
       out.checks.sampleChatHasMembers = Array.isArray((sampleChat.data() || {}).members);
       out.checks.sampleChatLastMessage = Boolean((sampleChat.data() || {}).lastMessage);
     }
@@ -1472,6 +1476,7 @@ app.post("/api/d1/selftest", async (req, res) => {
     const readBack = await testPath.get();
     out.checks.writeReadBack = Boolean(readBack.exists && readBack.data() && readBack.data().note === "d1 selftest");
     out.checks.writeReadBackHasTimestamp = Boolean(readBack.exists && readBack.data().at && typeof readBack.data().at.toMillis === "function");
+    out.checks.writeReadBackAt = readBack.exists && readBack.data().at ? JSON.stringify(readBack.data().at).slice(0, 160) : null;
     await testPath.delete();
     const afterDelete = await testPath.get();
     out.checks.deleteWorks = !afterDelete.exists;
