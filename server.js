@@ -1425,6 +1425,12 @@ app.post("/api/d1/selftest", async (req, res) => {
     out.checks.worker = await d1.workerHealth();
     out.checks.state = d1.status();
 
+    // 初回の一括複製（バックフィル）をここから走らせることもできる
+    if (req.body && req.body.backfill === true) {
+      out.checks.backfill = await d1.backfill({ messages: req.body.messages !== false });
+      out.checks.workerAfterBackfill = await d1.workerHealth();
+    }
+
     // Firestore 側の件数（管理者以外には出さない集計のみ）
     try {
       const usersSnap = await d1.rawDb.collection("users").get();
