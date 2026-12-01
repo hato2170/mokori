@@ -3223,11 +3223,16 @@ async function loadRoom(roomId) {
 app.get("/api/games/lobby", requireLogin, async (req, res) => {
   const now = Date.now();
   const rooms = [];
+  // 退会・削除済みのアカウントが作った部屋は出さない（ゴースト部屋の掃除）
+  //   ・名前キャッシュはメモリ上なので読み取りは増えない。
+  const names = await getUserNamesMap().catch(() => null);
+  const knownNames = names && names.size > 0 ? names : null;
   for (const [roomId, raw] of memoryGameRooms.entries()) {
     const room = normalizeRoom(raw);
     if (!room) continue;
     if (room.isPrivate === true) continue;
     if (now - (room.updatedAt || 0) > LOBBY_MAX_AGE_MS) continue;
+    if (knownNames && room.hostUid && !knownNames.has(room.hostUid)) continue;
     rooms.push({
       roomId,
       gameType: room.gameType || "othello",
