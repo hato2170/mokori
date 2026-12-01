@@ -29,3 +29,8 @@ services:
         value: https://mokori01.onrender.com
       - key: NODE_VERSION
         value: 22
+      # ☁️ 1日5万読み取りの上限に達したときの自動切替先（Cloudflare D1）
+      - key: D1_MIRROR_URL
+        value: https://mokori-d1-mirror.harumei-260329.workers.dev
+      - key: D1_MIRROR_SECRET
+        sync: false

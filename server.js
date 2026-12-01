@@ -133,6 +133,7 @@ app.use((req, res, next) => {
 
 let db;
 let auth;
+let d1 = null; // ☁️ Cloudflare D1 ミラー（クォータ枯渇時の自動切替）
 
 try {
   const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT;
@@ -147,6 +148,18 @@ try {
     db = admin.firestore();
     auth = admin.auth();
     console.log("Firebase connected");
+
+    // ☁️ DB層だけを D1フォールバック対応にする（ログイン認証=Firebase Authはそのまま）
+    try {
+      d1 = require("./lib/d1-fallback").create({ rawDb: db, admin });
+      db = d1.db;
+      console.log(d1.configured
+        ? "D1 mirror enabled: " + (process.env.D1_MIRROR_URL || "")
+        : "D1 mirror disabled (set D1_MIRROR_URL / D1_MIRROR_SECRET to enable)");
+    } catch (e) {
+      d1 = null;
+      console.warn("D1 fallback init failed:", e.message);
+    }
   } else {
     console.warn("Firebase is not configured yet.");
   }
@@ -194,6 +207,8 @@ function noteDbFailure(error, where) {
   dbHealth.lastErrorAt = Date.now();
   dbHealth.counters.errors++;
   if (kind === "quota") dbHealth.counters.quotaErrors++;
+  // ☁️ 1日5万読み取りの上限（code 8 / RESOURCE_EXHAUSTED）に達したら、D1へ自動で切り替える
+  if (kind === "quota" && d1 && typeof d1.activate === "function") d1.activate("quota");
   // クォータ枯渇は日次リセットまで直らないので長めに縮退。それ以外は1分で再挑戦。
   dbHealth.degradedUntil = Date.now() + (kind === "quota" ? 10 * 60 * 1000 : 60 * 1000);
   console.warn(`[DB] ${kind} error at ${dbHealth.lastErrorWhere}: ${dbHealth.lastError}`);
@@ -310,6 +325,34 @@ setInterval(() => {
     if (global.gc) { try { global.gc(); } catch (_) {} }
   }
 }, 60 * 1000).unref?.();
+
+// ====================================================
+// ☁️ D1フォールバックからの自動復帰
+//   ・1日5万読み取りの上限でD1モードに入ったあと、3分ごとにFirestoreの
+//   　生存確認（1件だけ読む）をして、回復していたら通常運転に戻す。
+//   ・D1に溜まった「Firestoreに書けなかった操作」を先に反映してから戻す。
+// ====================================================
+let d1RecoveryRunning = false;
+setInterval(async () => {
+  if (!d1 || !d1.isActive() || d1RecoveryRunning) return;
+  d1RecoveryRunning = true;
+  try {
+    const ok = await d1.probeFirestore();
+    if (!ok) return;
+    const flushed = await d1.flushPending().catch((e) => ({ ok: false, error: String(e.message || e) }));
+    if (flushed && flushed.stopped === "firestore_unavailable") {
+      console.warn("[D1] Firestore はまだ書き込みを受け付けません。D1モードを続けます", flushed.replayed || 0);
+      return;
+    }
+    d1.deactivate("firestore recovered");
+    rebuildCaches("d1 fallback ended");
+    console.log("[D1] 通常運転に戻りました。保留の反映:", flushed && flushed.replayed, "件");
+  } catch (e) {
+    console.warn("[D1] recovery loop error:", e.message);
+  } finally {
+    d1RecoveryRunning = false;
+  }
+}, 3 * 60 * 1000).unref?.();
 
 // ====================================================
 // 🔑 端末セッション（合言葉トークン）
@@ -1210,6 +1253,12 @@ app.get("/api/health", (req, res) => {
     dbOk: dbHealth.ok,
     dbDegraded: isDbDegraded(),
     dbReason: dbHealth.reason || "",
+    // 1日上限に達したときの日本語の案内（画面に出す用）
+    dbMessage: dbHealth.reason === "quota"
+      ? "1日の読み取り上限（5万回）に達しました。D1の予備データで自動運転中です。"
+      : (dbHealth.reason ? "データベースが混み合っています。少し待つと自動で戻ります。" : ""),
+    // ☁️ D1ミラー（Cloudflare D1）の状態
+    ...(d1 ? d1.status() : { d1Configured: false, d1FallbackActive: false }),
     uptimeSec: Math.round((Date.now() - dbHealth.startedAt) / 1000),
     counters: dbHealth.counters,
     // 📊 読み取りを多く使っている処理（上位10件・再起動でリセット）
@@ -1235,6 +1284,11 @@ app.get("/api/config", async (req, res) => {
     maintenanceMessage: settings.maintenance ? settings.maintenanceMessage : "",
     callsEnabled: settings.callsEnabled !== false,
     dbDegraded: isDbDegraded(),
+    // ☁️ 1日上限時でもD1の予備データで動いていることを画面に知らせる
+    d1FallbackActive: Boolean(d1 && d1.isActive()),
+    quotaMessage: (d1 && d1.isActive())
+      ? "今は1日の読み取り上限（5万回）のため、予備のデータベース（D1）で動いています。メッセージはそのまま送れます。"
+      : "",
     // 📢 全員へのお知らせ（画面のバナーに出す）
     statusActive: settings.statusActive === true,
     statusMessage: settings.statusActive ? String(settings.statusMessage || "") : "",
@@ -1302,6 +1356,131 @@ app.get("/api/instances", async (req, res) => {
     primary: String(process.env.MOKORI_PRIMARY || "").trim() || null,
     serverTime: Date.now()
   });
+});
+
+// ----------------------------------------------------
+// ☁️ D1ミラー（予備データベース）管理
+//   ・普段はFirestoreの写しをD1に置いておき、1日5万読み取りの上限に
+//   　達したら自動でD1に切り替える。ここはその状態確認・手動切替・
+//   　初期同期(バックフィル)の窓口。
+// ----------------------------------------------------
+app.get("/api/admin/d1", requireLogin, requireAdmin, (req, res) => {
+  if (!d1) return res.json({ ok: false, error: "D1ミラーは未設定です（D1_MIRROR_URL / D1_MIRROR_SECRET）。" });
+  res.json({ ok: true, ...d1.status(), mirrorUrl: process.env.D1_MIRROR_URL || "" });
+});
+
+app.post("/api/admin/d1/backfill", requireLogin, requireAdmin, async (req, res) => {
+  if (!d1) return res.status(503).json({ ok: false, error: "D1ミラーは未設定です。" });
+  try {
+    const result = await d1.backfill({
+      messages: req.body && req.body.messages !== false,
+      maxMessagesPerChat: Math.min(3000, Number((req.body && req.body.maxMessagesPerChat) || 1000))
+    });
+    return res.json(result);
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: String(e.message || e) });
+  }
+});
+
+app.post("/api/admin/d1/flush", requireLogin, requireAdmin, async (req, res) => {
+  if (!d1) return res.status(503).json({ ok: false, error: "D1ミラーは未設定です。" });
+  try {
+    const result = await d1.flushPending();
+    return res.json({ ok: true, ...result });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: String(e.message || e) });
+  }
+});
+
+// 疑似的にD1モードへ入る／戻す（動作確認用。管理者のみ）
+app.post("/api/admin/d1/simulate", requireLogin, requireAdmin, async (req, res) => {
+  if (!d1) return res.status(503).json({ ok: false, error: "D1ミラーは未設定です。" });
+  const body = req.body || {};
+  if (body.off === true) {
+    d1.force(0);
+    d1.deactivate("manual");
+    return res.json({ ok: true, mode: "normal", ...d1.status() });
+  }
+  const seconds = Math.min(3600, Math.max(30, Number(body.seconds) || 300));
+  d1.force(seconds);
+  return res.json({ ok: true, mode: "d1", seconds, ...d1.status() });
+});
+
+// 🩺 D1フォールバックの自己診断
+//   ・管理者ログインなしで Render の外から叩けるよう、D1_MIRROR_SECRET を
+//   　ヘッダー（x-d1-key）で求める。返すのは件数などの集計だけで、個人情報は含めない。
+app.post("/api/d1/selftest", async (req, res) => {
+  const expected = String(process.env.D1_MIRROR_SECRET || "");
+  const got = String(req.headers["x-d1-key"] || "");
+  if (!expected || got.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(expected))) {
+    return res.status(403).json({ ok: false, error: "forbidden" });
+  }
+  if (!d1) return res.status(503).json({ ok: false, error: "D1ミラーは未設定です。" });
+
+  const out = { ok: true, mode: d1.isActive() ? "d1" : "firestore", checks: {} };
+  const forceSeconds = Math.min(3600, Math.max(10, Number((req.body && req.body.seconds) || 120)));
+  const force = !(req.body && req.body.force === false);
+
+  try {
+    out.checks.worker = await d1.workerHealth();
+    out.checks.state = d1.status();
+
+    // Firestore 側の件数（管理者以外には出さない集計のみ）
+    try {
+      const usersSnap = await d1.rawDb.collection("users").get();
+      out.checks.firestoreUsers = usersSnap.size;
+      const chatsSnap = await d1.rawDb.collection("chats").get();
+      out.checks.firestoreChats = chatsSnap.size;
+    } catch (e) {
+      out.checks.firestoreError = String(e.message || e).slice(0, 160);
+    }
+
+    if (force) d1.force(forceSeconds);
+    out.checks.forcedFor = force ? forceSeconds : 0;
+
+    const t0 = Date.now();
+    const usersD1 = await db.collection("users").limit(50).get();
+    out.checks.d1Users = usersD1.size;
+    out.checks.d1UsersMs = Date.now() - t0;
+
+    const t1 = Date.now();
+    const chatsD1 = await db.collection("chats").get();
+    out.checks.d1Chats = chatsD1.size;
+    out.checks.d1ChatsMs = Date.now() - t1;
+
+    const sampleChat = chatsD1.docs.find((d) => d.id === "all_members") || chatsD1.docs[0];
+    if (sampleChat) {
+      const t2 = Date.now();
+      const msgs = await db.collection("chats").doc(sampleChat.id).collection("messages")
+        .orderBy("createdAt", "desc").limit(20).get();
+      out.checks.d1Messages = msgs.size;
+      out.checks.d1MessagesMs = Date.now() - t2;
+      out.checks.sampleChatHasMembers = Array.isArray((sampleChat.data() || {}).members);
+      out.checks.sampleChatLastMessage = Boolean((sampleChat.data() || {}).lastMessage);
+    }
+
+    // 書き込み→読み直し→削除（アプリのデータに触れない selftest_docs で行う）
+    const testId = "selftest_" + Date.now();
+    const testPath = db.collection("selftest_docs").doc(testId);
+    await testPath.set({ note: "d1 selftest", at: admin.firestore.FieldValue.serverTimestamp(), n: 1 });
+    const readBack = await testPath.get();
+    out.checks.writeReadBack = Boolean(readBack.exists && readBack.data() && readBack.data().note === "d1 selftest");
+    out.checks.writeReadBackHasTimestamp = Boolean(readBack.exists && readBack.data().at && typeof readBack.data().at.toMillis === "function");
+    await testPath.delete();
+    const afterDelete = await testPath.get();
+    out.checks.deleteWorks = !afterDelete.exists;
+
+    if (!force && d1.isActive()) {
+      // 何もしない（すでにD1モード）
+    }
+    out.checks.final = d1.status();
+    return res.json(out);
+  } catch (e) {
+    out.ok = false;
+    out.error = String(e.message || e).slice(0, 300);
+    out.checks.final = d1.status();
+    return res.status(500).json(out);
+  }
 });
 
 // ----------------------------------------------------

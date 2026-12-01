@@ -364,6 +364,14 @@
       text: h.firebaseConfigured === false ? "未設定" : "OK"
     } : null, null, ""));
 
+    box.appendChild(rowFor("D1予備バックアップ（Cloudflare）", "1日5万読み取りの上限に達したときの自動切替先", h ? {
+      lamp: h.d1Configured === false ? "yellow" : (h.d1FallbackActive ? "yellow" : "blue"),
+      status: 200,
+      ms: 0,
+      text: h.d1Configured === false ? "未設定" : (h.d1FallbackActive ? "D1で運転中" : "待機中（自動切替あり）")
+    } : null, null,
+      h && h.d1Stats ? ("複製 " + (h.d1Stats.mirroredDocs || 0) + "件 / D1読み " + (h.d1Stats.d1Reads || 0) + "回 / エラー " + (h.d1Stats.errors || 0)) : ""));
+
     box.appendChild(rowFor("予備API・避難先（filterexit）", "Node Web Service / 落ちたときの逃げ道", s.filterexit, B.filterexit));
 
     sbox.appendChild(rowFor("新規登録", "この端末から見た受付状態", h ? {
