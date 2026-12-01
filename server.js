@@ -1461,6 +1461,16 @@ app.post("/api/d1/selftest", async (req, res) => {
         .orderBy("createdAt", "desc").limit(20).get();
       out.checks.d1Messages = msgs.size;
       out.checks.d1MessagesMs = Date.now() - t2;
+      try {
+        const fv = admin.firestore.FieldValue.serverTimestamp();
+        out.checks.fieldValueDiag = {
+          ctor: fv && fv.constructor && fv.constructor.name,
+          method: fv && fv._methodName,
+          keys: fv ? Object.keys(fv) : null,
+          isInstance: Boolean(fv && fv instanceof admin.firestore.FieldValue),
+          proto: fv ? Object.getPrototypeOf(fv) && Object.getPrototypeOf(fv).constructor && Object.getPrototypeOf(fv).constructor.name : null
+        };
+      } catch (e) { out.checks.fieldValueDiag = String(e.message || e); }
       const firstMsg = msgs.docs[0] ? (msgs.docs[0].data() || {}) : {};
       out.checks.messageCreatedAtOk = Boolean(firstMsg.createdAt && typeof firstMsg.createdAt.toMillis === "function");
       out.checks.messageCreatedAtType = firstMsg.createdAt ? typeof firstMsg.createdAt : "none";
