@@ -460,34 +460,34 @@
   // ---------- サマリー ----------
   function renderSummary() {
     const list = Object.values(state.services).filter(Boolean);
-    const blue = list.filter((s) => s.lamp === "blue").length;
-    const yellow = list.filter((s) => s.lamp === "yellow").length;
-    const red = list.filter((s) => s.lamp === "red").length;
+    const st = standbyInfo();
+    // 予備（mokori02）は、測って黄/青だったときだけ件数に含める（未確認のグレーは含めない）
+    const counted = (st.lamp === "yellow" || st.lamp === "blue") ? [...list, { lamp: st.lamp }] : list;
+    const blue = counted.filter((s) => s.lamp === "blue").length;
+    const yellow = counted.filter((s) => s.lamp === "yellow").length;
+    const red = counted.filter((s) => s.lamp === "red").length;
     document.getElementById("cntBlue").textContent = blue;
     document.getElementById("cntYellow").textContent = yellow;
     document.getElementById("cntRed").textContent = red;
 
     const title = document.getElementById("summaryTitle");
     const detail = document.getElementById("summaryDetail");
+    const stYellow = st.lamp === "yellow";
     if (red > 0) {
       title.innerHTML = '<i class="lamp-chip red"></i> 🔴 止まっているものがあります（赤 ' + red + "件）";
-      detail.textContent = "赤は停止またはエラーの可能性です。下の詳細を見てください。";
+      detail.textContent = "赤は停止またはエラーの可能性です。下の詳細を見てください。" +
+        (stYellow ? " 予備サーバー（mokori02）も停止中なので、自動切替は働きません。RenderでResumeしてください。" : "");
+    } else if (yellow > 0 && stYellow && yellow === 1) {
+      // 黄が予備だけのときは「故障」に見せない
+      title.innerHTML = '<i class="lamp-chip yellow"></i> 🟡 予備は節約停止中です（本体は正常）';
+      detail.textContent = "本体・DB・ログイン・予備APIは正常です。予備サーバー（mokori02）は750時間枠の節約のため停止しているだけです（故障ではありません）。必要なときは「予備を確認」かRenderからResumeで戻せます。";
     } else if (yellow > 0) {
       title.innerHTML = '<i class="lamp-chip yellow"></i> 🟡 起動待ち・混み合っています（黄 ' + yellow + "件）";
-      detail.textContent = "無料プランのスリープ復帰中か、DBが混み合っています。少し待つと戻ります。";
+      detail.textContent = "無料プランのスリープ復帰中か、DBが混み合っています。少し待つと戻ります。" + (stYellow ? " 予備サーバー（mokori02）は節約のため停止中です。" : "");
     } else {
       title.innerHTML = '<i class="lamp-chip blue"></i> ✅ もこりは正常に動いています';
-      detail.textContent = "本体・DB・ログイン・予備APIの全 " + blue + " 件が正常です。";
-    }
-
-    // 予備サーバー（mokori02）の一言。普段は節約のため停止しているだけ。
-    const st = standbyInfo();
-    if (standby.checked && st.lamp === "yellow") {
-      detail.textContent += " 予備サーバー（mokori02）は節約のため停止中です（故障ではありません）。" +
-        (red > 0 ? " 本体が止まっているあいだは自動切替が働かないので、Renderで mokori02 をResumeしてください。"
-                 : " 必要なときは「予備を確認」かRenderからResumeで戻せます。");
-    } else if (standby.checked && st.lamp === "blue") {
-      detail.textContent += " 予備サーバー（mokori02）も起動中です（常時起動は750時間枠を消費します）。";
+      detail.textContent = "本体・DB・ログイン・予備APIの全 " + blue + " 件が正常です。" +
+        (st.lamp === "blue" ? " 予備サーバー（mokori02）も起動中です（常時起動は750時間枠を消費します）。" : "");
     }
   }
 
