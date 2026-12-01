@@ -3716,7 +3716,9 @@ app.post("/api/calls/:chatId/signal", requireLogin, async (req, res) => {
   }
   const call = activeCalls.get(chatId);
   if (!call || call.status === "ended") {
-    return res.status(404).json({ error: "通話が見つかりません。" });
+    // 相手が拒否・終了した直後に届く ICE/offer は「もう終わった通話」なので
+    // エラー（404）ではなく正常終了として返す（コンソールに通信エラーを残さない）
+    return res.json({ ok: true, ended: true });
   }
 
   const { toUid, signal } = req.body;
