@@ -1491,6 +1491,71 @@ app.post("/api/d1/selftest", async (req, res) => {
   }
 });
 
+// 🧹 使い捨てテストアカウントの後片付け（D1_MIRROR_SECRET を知っている人だけ）
+//   ・検証のために作ったアカウントを、ユーザー名だけで完全に消す。
+//   ・消すのは「そのアカウントの情報・ログイン情報・専用ルーム」だけで、
+//   　みんなのトークやメッセージには触れない。
+app.post("/api/d1/cleanup-user", async (req, res) => {
+  const expected = String(process.env.D1_MIRROR_SECRET || "");
+  const got = String(req.headers["x-d1-key"] || "");
+  if (!expected || got.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(got), Buffer.from(expected))) {
+    return res.status(403).json({ ok: false, error: "forbidden" });
+  }
+  if (!db || !auth) return res.status(503).json({ ok: false, error: "firebase not ready" });
+  const username = String((req.body && req.body.username) || "").trim();
+  if (!username) return res.status(400).json({ ok: false, error: "username required" });
+  const out = { ok: true, username, steps: [] };
+  try {
+    const key = normalizeUsernameKey(username);
+    let uid = null;
+    for (const k of [String(username).toLowerCase(), key]) {
+      const snap = await d1.rawDb.collection("usernames").doc(k).get().catch(() => null);
+      if (snap && snap.exists && snap.data().uid) { uid = snap.data().uid; break; }
+    }
+    if (!uid) {
+      const q = await d1.rawDb.collection("users").where("username", "==", username).limit(1).get().catch(() => null);
+      if (q && !q.empty) uid = q.docs[0].id;
+    }
+    if (!uid) return res.status(404).json({ ok: false, error: "user not found", username });
+    out.uid = uid;
+
+    for (const id of [`keep_${uid}`, `ai_${uid}`]) {
+      try {
+        const msgs = await d1.rawDb.collection("chats").doc(id).collection("messages").limit(300).get();
+        const batch = d1.rawDb.batch();
+        msgs.forEach((m) => batch.delete(m.ref));
+        batch.delete(d1.rawDb.collection("chats").doc(id));
+        await batch.commit();
+        out.steps.push("deleted chat " + id);
+      } catch (_) {}
+    }
+    try {
+      const allRef = d1.rawDb.collection("chats").doc("all_members");
+      const allSnap = await allRef.get();
+      if (allSnap.exists) {
+        const data = allSnap.data() || {};
+        const members = (data.members || []).filter((u) => u !== uid);
+        const memberInfo = { ...(data.memberInfo || {}) };
+        delete memberInfo[uid];
+        await allRef.update({ members, memberInfo });
+        out.steps.push("removed from all_members");
+      }
+    } catch (_) {}
+    for (const k of [String(username).toLowerCase(), key]) {
+      await d1.rawDb.collection("usernames").doc(k).delete().catch(() => {});
+    }
+    await d1.rawDb.collection("users").doc(uid).delete().catch(() => {});
+    out.steps.push("deleted user doc + usernames");
+    await auth.deleteUser(uid).catch((e) => { out.steps.push("auth delete: " + e.message); });
+    out.steps.push("auth deleteUser done");
+    return res.json(out);
+  } catch (e) {
+    out.ok = false;
+    out.error = String(e.message || e);
+    return res.status(500).json(out);
+  }
+});
+
 // ----------------------------------------------------
 // 認証: 登録・ログイン
 // ----------------------------------------------------
