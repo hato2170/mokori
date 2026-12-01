@@ -162,8 +162,11 @@
 
   <div class="card">
     <h2>管理者の追加</h2>
-    <div class="hint" style="margin-bottom:6px;">ユーザー名をカンマ区切りで（「かも」は常に管理者）</div>
-    <input type="text" id="adminNames" placeholder="かも, hato2170">
+    <div class="hint" style="margin-bottom:6px;">
+      管理者にしたい人の <b>UID</b> をカンマ区切りで（「かも」は常に管理者）。<br>
+      名前で管理者にはできません（名前は誰でも取れてしまうため、なりすまし防止でUIDのみに変更しました）。
+    </div>
+    <input type="text" id="adminUids" placeholder="例: uaqnYMGGkjbgXWMauTxcrUXUOX13">
     <button class="btn small" id="saveAdminBtn" style="margin-top:8px;">保存</button>
   </div>
 
@@ -293,7 +296,7 @@
       document.getElementById("statusLevel").value = s.statusLevel || "info";
       document.getElementById("statusMessage").value = s.statusMessage || "";
     }
-    document.getElementById("adminNames").value = (s.adminUsernames || []).join(", ");
+    document.getElementById("adminUids").value = (s.adminUids || []).join(", ");
     document.getElementById("mirrors").value = (s.mirrors || []).join("\n");
 
     // 通話中一覧
@@ -395,9 +398,9 @@
   });
 
   document.getElementById("saveAdminBtn").addEventListener("click", async () => {
-    const names = document.getElementById("adminNames").value.split(",").map((s) => s.trim()).filter(Boolean);
+    const uids = document.getElementById("adminUids").value.split(",").map((s) => s.trim()).filter(Boolean);
     try {
-      await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ adminUsernames: names }) });
+      await apiAdmin("/api/admin/settings", { method: "POST", body: JSON.stringify({ adminUids: uids }) });
       toast("管理者を保存しました");
     } catch (err) { toast(err.message); }
   });
