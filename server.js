@@ -469,6 +469,17 @@ async function findUsernameDoc(rawUsername) {
   return doc;
 }
 
+// findUsernameDoc は「usernames/{name}」か「users/{uid}」のどちらかを返す。
+// users ドキュメントには uid フィールドが無いので、そこから uid を取ると
+// doc(undefined) で500になっていた（古いアカウントの検索だけ落ちていた）。
+function uidFromUsernameDoc(doc) {
+  if (!doc || !doc.exists) return null;
+  const isUserDoc = doc.ref && doc.ref.parent && doc.ref.parent.id === "users";
+  if (isUserDoc) return doc.id;
+  const data = typeof doc.data === "function" ? (doc.data() || {}) : {};
+  return data.uid || null;
+}
+
 // パスワード照合（全角英数で打ってしまった場合・前後の空白を救済）
 async function passwordMatches(password, hash) {
   if (!password || !hash) return false;
@@ -489,6 +500,35 @@ const messageCache = new Map();
 // ⭐ 完全インメモリ超高速ストア (Firestoreクォータ枯渇・フリーズ・停止の完全防止)
 // ----------------------------------------------------
 const memoryChatMessages = new Map(); // chatId -> Array<msg>
+// 🔁 チャットごとの更新版数。ETag の署名に混ぜて、本文は同じでも
+//    「取り消し・リアクション」の変化をクライアントに必ず気づかせる。
+const chatMutationVersion = new Map(); // chatId -> number
+function bumpChatVersion(chatId) {
+  if (!chatId) return;
+  chatMutationVersion.set(chatId, (chatMutationVersion.get(chatId) || 0) + 1);
+}
+function chatVersion(chatId) {
+  return chatMutationVersion.get(chatId) || 0;
+}
+// メモリ上の1通を書き換える（Firestore と memoryChatMessages の二重管理をやめる）
+function patchMemoryMessage(chatId, messageId, patch) {
+  const list = memoryChatMessages.get(chatId);
+  if (Array.isArray(list)) {
+    const item = list.find((m) => m && m.id === messageId);
+    if (item) Object.assign(item, patch);
+  }
+  messageCache.delete(chatId);
+  bumpChatVersion(chatId);
+}
+function removeMemoryMessage(chatId, messageId) {
+  const list = memoryChatMessages.get(chatId);
+  if (Array.isArray(list)) {
+    const idx = list.findIndex((m) => m && m.id === messageId);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  messageCache.delete(chatId);
+  bumpChatVersion(chatId);
+}
 const memoryGameRooms = new Map();     // roomId -> roomObject
 const sentClientIds = new Map();       // chatId -> Map(clientId -> messageId) 二重送信防止
 // ⚠ 2026-12-01: 250→60に縮小。1回チャットを開くたびに250件（＝250読み取り）を
@@ -496,6 +536,30 @@ const sentClientIds = new Map();       // chatId -> Map(clientId -> messageId) �
 //    画面には直近60件を出し、それより前は「もっと前のメッセージ」で必要分だけ読む。
 const MAX_MEM_MESSAGES = 60;
 const MESSAGE_HISTORY_PAGE = 40; // 「もっと前のメッセージ」1回あたりの取得件数
+
+// ----------------------------------------------------
+// 🖼 写真（Base64）をメッセージ応答から追い出す
+//   ・以前は写真が data:URL のまま本文に埋め込まれ、既読数が変わるたびに
+//     直近60件まるごと（数十MB）を再送していた。通信量・電池・描画が重い。
+//   ・応答では短い署名付きURLに置き換え、画像本体は /api/media/chat/... で
+//     必要なときだけ取りにいく（ブラウザは強くキャッシュする）。
+//   ・Firestore 側の保存形式は変えないので、古いメッセージもそのまま見れる。
+// ----------------------------------------------------
+const MEDIA_SIGN_KEY = process.env.MEDIA_SIGN_KEY || "mokori-media-v1";
+function signMedia(chatId, messageId) {
+  return crypto.createHmac("sha256", MEDIA_SIGN_KEY)
+    .update(`${chatId}:${messageId}`).digest("hex").slice(0, 24);
+}
+function mediaUrlFor(chatId, messageId) {
+  return `/api/media/chat/${encodeURIComponent(chatId)}/${encodeURIComponent(messageId)}?t=${signMedia(chatId, messageId)}`;
+}
+function stripInlineImages(chatId, messages) {
+  if (!Array.isArray(messages)) return messages;
+  return messages.map((m) => {
+    if (!m || typeof m.imageUrl !== "string" || !m.imageUrl.startsWith("data:")) return m;
+    return { ...m, imageUrl: mediaUrlFor(chatId, m.id), hasImage: true };
+  });
+}
 
 async function getChatMessagesFast(chatId) {
   if (memoryChatMessages.has(chatId)) {
@@ -526,32 +590,35 @@ async function getChatMessagesFast(chatId) {
 const CACHE_TTL_MS = 3000;
 
 // ----------------------------------------------------
-// ⭐ 「アップデート完了！」「テスト」等のメッセージ完全自動抹消処理
+// ⭐ 指定した言葉に一致するメッセージだけを消す（管理画面からの後片付け用）
+//   ⚠ 2026-12-01: 以前は「テスト」「アップデート完了」「はると(cpu1)」「ぶろすたがすき」
+//      などの固定文字列で消していたため、管理者が text= を指定して実行すると、
+//      指定語以外の条件に当たる普通の会話まで消える危険があった。
+//      → 消すのは「管理者が明示した言葉」だけ。指定が無ければ何もしない。
 // ----------------------------------------------------
 async function purgeUpdateAndTestMessages(extraWord = "") {
   if (!db) return { ok: false, error: "Firebase DB is not initialized" };
+  const word = String(extraWord || "").trim();
+  if (word.length < 2) {
+    return { ok: false, error: "消す言葉（2文字以上）を指定してください。何も削除していません。" };
+  }
   try {
-    console.log("[Cleanup] Starting purge of update/test messages across all chats...");
+    console.log(`[Cleanup] Starting purge of messages containing "${word}"...`);
     const chatsSnap = await db.collection("chats").get();
     let totalDeleted = 0;
     const deletedList = [];
 
-    // 0. テストユーザー (haruto_unlimited や「ぶろすたがすきです！」等) の完全消去
+    // 0. 検証用アカウントの完全消去（名前が明確に検証用のものだけ）
     try {
       const usersSnap = await db.collection("users").get();
       for (const uDoc of usersSnap.docs) {
         const uData = uDoc.data() || {};
         const uName = String(uData.username || "").toLowerCase();
-        const uBio = String(uData.bio || "");
-        const uStatus = String(uData.statusMessage || "");
         const isTarget =
-          uName.includes("haruto_unlimited") ||
-          uName.includes("harutounlimited") ||
-          uBio.includes("ぶろすたがすき") ||
-          uStatus.includes("ぶろすたがすき") ||
-          uBio.includes("ぶろすた") ||
           uName === "haruto_unlimited" ||
-          uName === "haruto_unlimited_3";
+          uName === "haruto unlimited" ||
+          uName === "haruto_unlimited_3" ||
+          uName.includes("haruto_unlimited");
 
         if (isTarget) {
           console.log(`[Cleanup] Deleting test user ${uDoc.id} (${uData.username})`);
@@ -594,26 +661,9 @@ async function purgeUpdateAndTestMessages(extraWord = "") {
         const data = mDoc.data();
         const text = String(data.text || "");
         const origText = String(data.originalText || "");
-        // ⚠ 以前は「テスト」「アップデート」「完了！」など一般的すぎる語でも消していたため、
-        //    利用者のふつうの会話まで消える危険があった。いまは明確な検証痕跡だけを対象にする。
+        // 管理者が指定した言葉に一致するものだけを消す
         const shouldDelete =
-          mDoc.id === "TFtFQF3Blod4K4wB6zui" ||
-          text.includes("俺は知らないよ") ||
-          origText.includes("俺は知らないよ") ||
-          text.includes("超安定化アップデート") ||
-          text.includes("アップデート完了") ||
-          text.includes("テスト投稿") ||
-          text.includes("テスト成功") ||
-          text.includes("ぶろすたがすき") ||
-          origText.includes("ぶろすたがすき") ||
-          text.includes("はると(cpu1)") ||
-          origText.includes("はると(cpu1)") ||
-          (data.senderName && (
-            String(data.senderName).includes("haruto_unlimited") ||
-            String(data.senderName).includes("はると(cpu1)") ||
-            String(data.senderName).includes("haruto unlimited")
-          )) ||
-          (extraWord && (text.includes(extraWord) || origText.includes(extraWord)));
+          text.includes(word) || origText.includes(word);
 
         if (shouldDelete) {
           console.log(`[Cleanup] Deleting message ${mDoc.id} in ${chatId}: "${text}" (orig: "${origText}")`);
@@ -629,36 +679,16 @@ async function purgeUpdateAndTestMessages(extraWord = "") {
       if (cData.lastMessage) {
         const lastId = String(cData.lastMessage.id || "");
         const lastText = String(cData.lastMessage.text || "");
-        const needUpdateLast =
-          lastId === "TFtFQF3Blod4K4wB6zui" ||
-          lastText.includes("俺は知らないよ") ||
-          lastText.includes("アップデート") ||
-          lastText.includes("アプデ") ||
-          lastText.includes("落ちないよ") ||
-          lastText.includes("超安定化") ||
-          lastText.includes("完了！") ||
-          lastText.includes("アップデート完了") ||
-          lastText.includes("テスト成功") ||
-          lastText.includes("テスト") ||
-          (extraWord && lastText.includes(extraWord));
+        const needUpdateLast = lastText.includes(word);
 
         if (needUpdateLast) {
           const prevSnap = await chatRef.collection("messages").orderBy("createdAt", "desc").limit(10).get();
           let foundPrev = null;
           for (const pDoc of prevSnap.docs) {
-            if (pDoc.id === "TFtFQF3Blod4K4wB6zui") continue;
             const pData = pDoc.data();
             const pText = String(pData.text || "");
             const pOrig = String(pData.originalText || "");
-            if (
-              !pText.includes("俺は知らないよ") &&
-              !pOrig.includes("俺は知らないよ") &&
-              !pText.includes("アップデート") &&
-              !pText.includes("アプデ") &&
-              !pText.includes("テスト") &&
-              !pText.includes("超安定化") &&
-              !pText.includes("落ちないよ")
-            ) {
+            if (!pText.includes(word) && !pOrig.includes(word)) {
               foundPrev = {
                 id: pDoc.id,
                 text: pText,
@@ -674,18 +704,7 @@ async function purgeUpdateAndTestMessages(extraWord = "") {
       }
       if (cData.announcement) {
         const annText = String(cData.announcement.text || "");
-        if (
-          annText.includes("アップデート") ||
-          annText.includes("アプデ") ||
-          annText.includes("落ちないよ") ||
-          annText.includes("超安定化") ||
-          annText.includes("完了！") ||
-          annText.includes("アップデート完了") ||
-          annText.includes("テスト成功") ||
-          annText.includes("テスト") ||
-          annText.includes("俺は知らないよ") ||
-          (extraWord && annText.includes(extraWord))
-        ) {
+        if (annText.includes(word)) {
           updates.announcement = null;
         }
       }
@@ -1063,33 +1082,31 @@ app.all("/api/system/cleanup-messages", requireLogin, async (req, res) => {
 
 // 👑 管理者の判定
 //   ・「かも」のアカウント（uid: uaqnYMGGkjbgXWMauTxcrUXUOX13）は管理者
-//   ・管理画面（settings/global）から adminUids / adminUsernames を追加できる
+//   ・管理画面（settings/global）の adminUids で追加できる
+//   ⚠ 2026-12-01: 名前一致での判定を全廃した。以前は名前を「かも」「hato2170」に
+//      するだけで誰でも管理者になれた（新規登録ONのため実際に再現できた）。
+//      管理者は「uid」または Firestore のユーザー文書に明示された role/isAdmin だけ。
 const KAMO_ADMIN_UID = "uaqnYMGGkjbgXWMauTxcrUXUOX13";
-const DEFAULT_ADMIN_NAMES = ["かも", "hato2170"];
 
-function matchesAdminName(username, settings) {
-  const key = normalizeUsernameKey(String(username || ""));
+// 予約ユーザー名（なりすまし防止）。管理者名として使われていた名前も登録不可にする。
+const RESERVED_USERNAMES = ["かも", "hato2170", "admin", "administrator", "mokori", "system", "ai_assistant"];
+function isReservedUsername(name) {
+  const key = normalizeUsernameKey(String(name || ""));
   if (!key) return false;
-  const names = [...DEFAULT_ADMIN_NAMES, ...((settings && settings.adminUsernames) || [])];
-  return names.some((n) => normalizeUsernameKey(String(n || "")) === key);
+  return RESERVED_USERNAMES.some((n) => normalizeUsernameKey(n) === key);
 }
 
 async function isUserAdmin(uid, userObj) {
   if (!uid) return false;
   const settings = await getAppSettings().catch(() => DEFAULT_SETTINGS);
-  const uids = [KAMO_ADMIN_UID, ...((settings && settings.adminUids) || [])];
-  if (uids.includes(uid)) return true;
-  if (userObj) {
-    if (userObj.admin === true || userObj.role === "admin" || userObj.isAdmin === true) return true;
-    if (matchesAdminName(userObj.username, settings)) return true;
-  }
+  const uids = [KAMO_ADMIN_UID, ...((settings && settings.adminUids) || [])].map(String);
+  if (uids.includes(String(uid))) return true;
   if (db) {
     try {
       const uDoc = await dbRead("users.admin", () => db.collection("users").doc(uid).get());
       if (uDoc.exists) {
         const d = uDoc.data() || {};
         if (d.role === "admin" || d.isAdmin === true) return true;
-        if (matchesAdminName(d.username, settings)) return true;
       }
     } catch (_) {}
   }
@@ -1590,6 +1607,13 @@ app.post("/api/register", async (req, res) => {
     });
   }
 
+  // 管理者名・システム名のなりすまし防止（予約名）
+  if (isReservedUsername(username)) {
+    return res.status(400).json({
+      error: "このユーザー名は使えません。別の名前にしてください。"
+    });
+  }
+
   if (password.length < 8 || password.length > 128) {
     return res.status(400).json({
       error: "パスワードは8〜128文字にしてください。"
@@ -1838,7 +1862,13 @@ app.get("/api/users/search", requireLogin, async (req, res) => {
       });
     }
 
-    const uid = usernameDoc.data().uid;
+    const uid = uidFromUsernameDoc(usernameDoc);
+
+    if (!uid) {
+      return res.status(404).json({
+        error: "ユーザーが見つかりませんでした。"
+      });
+    }
 
     if (uid === req.user.uid) {
       return res.status(400).json({
@@ -1894,7 +1924,10 @@ app.post("/api/friends/request", requireLogin, async (req, res) => {
       if (!targetDoc.exists) {
         return res.status(404).json({ error: "そのユーザーは見つかりませんでした。" });
       }
-      targetUid = targetDoc.data().uid;
+      targetUid = uidFromUsernameDoc(targetDoc);
+      if (!targetUid) {
+        return res.status(404).json({ error: "そのユーザーは見つかりませんでした。" });
+      }
     }
 
     if (targetUid === myUid) {
@@ -2132,6 +2165,29 @@ app.get("/api/friends", requireLogin, async (req, res) => {
 // LINE風機能: トーク一覧 (個人・グループ)
 // ----------------------------------------------------
 // トーク一覧（メモリ上の共有インデックスから組み立てる＝Firestore読み取りを激減）
+// 未読「件数」（以前はバッジが常に「1」だった）
+//   ・メモリにメッセージがあるチャットだけ正確に数えられる。無ければ最低1。
+function tsToMs(v) {
+  if (!v) return 0;
+  if (typeof v === "number") return v;
+  if (typeof v.toMillis === "function") return v.toMillis();
+  if (v._seconds) return v._seconds * 1000;
+  return 0;
+}
+function unreadCountFor(data, myUid, chatId) {
+  if (!isChatUnreadFor(data, myUid)) return 0;
+  const list = memoryChatMessages.get(chatId);
+  if (!Array.isArray(list) || list.length === 0) return 1;
+  const myReadTs = tsToMs(data.readStatus && data.readStatus[myUid]);
+  let n = 0;
+  for (const m of list) {
+    if (!m || m.unsent) continue;
+    if (m.senderUid === myUid || m.senderUid === "system") continue;
+    if (m.createdAt && tsToMs(m.createdAt) > myReadTs) n++;
+  }
+  return Math.max(1, n);
+}
+
 function isChatUnreadFor(data, myUid) {
   if (!data || !data.lastMessage) return false;
   const lm = data.lastMessage;
@@ -2273,6 +2329,7 @@ app.get("/api/chats", requireLogin, async (req, res) => {
         lastMessage: freshSenderName(data.lastMessage, names),
         lastMessageAt: data.lastMessageAt || null,
         unread: isChatUnreadFor(data, myUid),
+        unreadCount: unreadCountFor(data, myUid, id),
         announcement: data.announcement || null,
         createdAt: data.createdAt || null
       };
@@ -2289,6 +2346,7 @@ app.get("/api/chats", requireLogin, async (req, res) => {
         entry.name = "📌 Keepメモ";
         entry.description = "自分だけの専用メモ帳";
         entry.unread = false;
+        entry.unreadCount = 0;
         entry.memberInfo = data.memberInfo || {};
       }
       if (data.type === "ai") {
@@ -2646,6 +2704,12 @@ app.get("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
   const myUid = req.user.uid;
 
   try {
+    // 🔐 2026-12-01: 参加チェックが無く、chatId を知っていれば他人の
+    //    Keepメモ・AIチャット・DM を読めた（/messages/history には有った）。
+    if (!(await checkChatAccess(chatId, myUid))) {
+      return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+    }
+
     // インメモリ超高速取得 (Firestoreクォータ枯渇・遅延・ハングを完全排除)
     let messages = await getChatMessagesFast(chatId);
 
@@ -2680,9 +2744,11 @@ app.get("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
     // 🚀 変更がないときは本文を返さない（ETag / 304）
     //    2.5〜3秒ごとのポーリングで毎回250件分の本文を送っていたのが、
     //    通信量（Render無料枠の5GB/月）とiPhoneの体感速度を圧迫していた。
+    //    ⚠ 2026-12-01: 本文・既読数が同じでも「送信取り消し・リアクション」は
+    //      変わるので、チャットの更新版数（bumpChatVersion）を署名に混ぜる。
     const last = messages.length ? messages[messages.length - 1] : null;
     const readSig = messages.reduce((acc, m) => acc + ((m.readBy && m.readBy.length) || 0), 0);
-    const sig = `${chatId}:${messages.length}:${last ? last.id : "none"}:${readSig}`;
+    const sig = `${chatId}:${messages.length}:${last ? last.id : "none"}:${readSig}:${chatVersion(chatId)}`;
     const etag = 'W/"' + crypto.createHash("sha1").update(sig).digest("hex").slice(0, 16) + '"';
     res.setHeader("ETag", etag);
     res.setHeader("Cache-Control", "no-cache");
@@ -2691,7 +2757,7 @@ app.get("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
       return res.status(304).end();
     }
 
-    return res.json({ messages, count: messages.length, serverTime: Date.now() });
+    return res.json({ messages: stripInlineImages(chatId, messages), count: messages.length, serverTime: Date.now() });
   } catch (error) {
     console.error("メッセージ取得エラー:", error);
     return res.status(500).json({ error: "メッセージの取得に失敗しました。" });
@@ -2739,7 +2805,7 @@ app.get("/api/chats/:chatId/messages/history", requireLogin, async (req, res) =>
     const names = await getUserNamesMap();
     const named = names && names.size > 0 ? msgs.map((m) => freshSenderName(m, names)) : msgs;
 
-    return res.json({ messages: named, hasMore: snap.size === take, serverTime: Date.now() });
+    return res.json({ messages: stripInlineImages(chatId, named), hasMore: snap.size === take, serverTime: Date.now() });
   } catch (error) {
     console.error("過去ログ取得エラー:", error);
     return res.status(500).json({ error: "過去のメッセージの取得に失敗しました。" });
@@ -2760,6 +2826,10 @@ app.post("/api/chats/:chatId/read", requireLogin, async (req, res) => {
   const now = admin.firestore.Timestamp.now();
 
   try {
+    // 🔐 他人のチャットの既読を書き換えられないように参加チェック
+    if (!(await checkChatAccess(chatId, myUid))) {
+      return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+    }
     // 1. メモリ内メッセージのreadByを即時更新
     //    ⚠ 2026-12-01: キャッシュ未生成時に「最新60件を読み直す」のをやめた。
     //    チャットを開くと GET messages と POST read がほぼ同時に走るため、
@@ -2927,6 +2997,7 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
       }
     }
     messageCache.delete(chatId);
+    bumpChatVersion(chatId);
     const liveMsg = {
       id: msgDoc.id,
       ...messageData,
@@ -3504,9 +3575,40 @@ app.post("/api/calls/:chatId/start", requireLogin, async (req, res) => {
   }
 });
 
-app.get("/api/calls/:chatId", requireLogin, (req, res) => {
+// 📞 自分あての着信中一覧（どのトークを見ていても着信に気づけるようにする）
+//   ・以前は「開いているトーク」の着信しか鳴らず、トーク一覧や別トークでは
+//     受話できなかった。ここで横断的に拾ってクライアントがモーダルを出す。
+//   ※ /api/calls/:chatId より先に登録する（後だと chatId="incoming" と解釈される）
+app.get("/api/calls/incoming", requireLogin, async (req, res) => {
+  const myUid = req.user.uid;
+  const ringing = [];
+  for (const [chatId, call] of activeCalls.entries()) {
+    if (!call || call.status !== "ringing") continue;
+    if (call.callerUid === myUid) continue;
+    if (call.rejectedBy && call.rejectedBy.includes(myUid)) continue;
+    if ((call.participants || []).some((p) => p && p.uid === myUid)) continue;
+    let ok = false;
+    try { ok = await checkChatAccess(chatId, myUid); } catch (_) { ok = false; }
+    if (!ok) continue;
+    ringing.push({
+      chatId,
+      callId: call.callId,
+      callerUid: call.callerUid,
+      callerName: call.callerName,
+      startedAt: call.startedAt,
+      status: call.status
+    });
+  }
+  return res.json({ ok: true, calls: ringing, serverTime: Date.now() });
+});
+
+app.get("/api/calls/:chatId", requireLogin, async (req, res) => {
   const chatId = req.params.chatId;
   const myUid = req.user.uid;
+  // 🔐 参加していないトークの通話（相手のSDP/ICEを含む）を見られないように
+  if (!(await checkChatAccess(chatId, myUid))) {
+    return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+  }
   const call = activeCalls.get(chatId);
   if (!call || call.status === "ended") {
     return res.json({ ok: true, call: null });
@@ -3516,9 +3618,51 @@ app.get("/api/calls/:chatId", requireLogin, (req, res) => {
   return res.json({ ok: true, call, signals: mySignals });
 });
 
+// ❌ 着信拒否（サーバーに伝えて通話オブジェクトを片付ける）
+//   ・以前はモーダルを閉じるだけで、呼び出し側は鳴り続け・通話が2時間残り
+//     「既存の通話」として返るため、その後かけ直せなくなっていた。
+app.post("/api/calls/:chatId/reject", requireLogin, async (req, res) => {
+  const chatId = req.params.chatId;
+  const myUid = req.user.uid;
+  if (!(await checkChatAccess(chatId, myUid))) {
+    return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+  }
+  const call = activeCalls.get(chatId);
+  if (!call || call.status === "ended") {
+    return res.json({ ok: true, message: "通話はもう終わっています。", call: null });
+  }
+  if (call.callerUid === myUid) {
+    // 自分がかけた通話をやめる場合は「終了」と同じ扱い
+    activeCalls.delete(chatId);
+    return res.json({ ok: true, message: "通話をとりやめました。", call: null });
+  }
+  // 呼ばれた側の拒否：通話そのものを消す（呼び出し側のポーリングが「終了」を拾う）
+  activeCalls.delete(chatId);
+  try {
+    const chatRef = db.collection("chats").doc(chatId);
+    const myDoc = await db.collection("users").doc(myUid).get();
+    const myName = myDoc.exists ? (myDoc.data().username || "相手") : "相手";
+    await chatRef.collection("messages").add({
+      chatId,
+      senderUid: "system",
+      senderName: "通話",
+      type: "system",
+      text: `📞 ${myName}が着信を拒否しました`,
+      readBy: [myUid],
+      unsent: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp()
+    });
+    bumpChatVersion(chatId);
+  } catch (_) {}
+  return res.json({ ok: true, message: "着信を拒否しました。", call: null });
+});
+
 app.post("/api/calls/:chatId/join", requireLogin, async (req, res) => {
   const chatId = req.params.chatId;
   const myUid = req.user.uid;
+  if (!(await checkChatAccess(chatId, myUid))) {
+    return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+  }
   const call = activeCalls.get(chatId);
   if (!call || call.status === "ended") {
     return res.status(404).json({ error: "通話は終了しているか存在しません。" });
@@ -3536,9 +3680,12 @@ app.post("/api/calls/:chatId/join", requireLogin, async (req, res) => {
   return res.json({ ok: true, call });
 });
 
-app.post("/api/calls/:chatId/signal", requireLogin, (req, res) => {
+app.post("/api/calls/:chatId/signal", requireLogin, async (req, res) => {
   const chatId = req.params.chatId;
   const myUid = req.user.uid;
+  if (!(await checkChatAccess(chatId, myUid))) {
+    return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+  }
   const call = activeCalls.get(chatId);
   if (!call || call.status === "ended") {
     return res.status(404).json({ error: "通話が見つかりません。" });
@@ -3562,6 +3709,9 @@ app.post("/api/calls/:chatId/signal", requireLogin, (req, res) => {
 app.post("/api/calls/:chatId/end", requireLogin, async (req, res) => {
   const chatId = req.params.chatId;
   const myUid = req.user.uid;
+  if (!(await checkChatAccess(chatId, myUid))) {
+    return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+  }
   const call = activeCalls.get(chatId);
 
   if (!call || call.status === "ended") {
@@ -3648,6 +3798,18 @@ app.post("/api/chats/:chatId/messages/:messageId/unsend", requireLogin, async (r
       unsentAt: admin.firestore.FieldValue.serverTimestamp()
     });
 
+    // 🧠 実際に返しているメモリキャッシュも同時に書き換える（これをしないと
+    //    「取り消したのに消えない」＝ETag が変わらず再描画されない）
+    patchMemoryMessage(chatId, messageId, {
+      unsent: true,
+      text: "メッセージの送信を取り消しました",
+      imageUrl: null,
+      stampId: null,
+      gameInvite: null,
+      reactions: {},
+      replyTo: null
+    });
+
     const chatDoc = await chatRef.get();
     if (chatDoc.exists) {
       const cData = chatDoc.data();
@@ -3695,6 +3857,7 @@ app.delete("/api/chats/:chatId/messages/:messageId", requireLogin, async (req, r
 
     await msgRef.delete();
     messageCache.delete(chatId);
+    removeMemoryMessage(chatId, messageId);
 
     const chatDoc = await chatRef.get();
     if (chatDoc.exists) {
@@ -3748,6 +3911,10 @@ app.post("/api/chats/:chatId/messages/:messageId/reactions", requireLogin, async
   }
 
   try {
+    // 🔐 参加しているトークのメッセージだけにリアクションできる
+    if (!(await checkChatAccess(chatId, myUid))) {
+      return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+    }
     const msgRef = db.collection("chats").doc(chatId).collection("messages").doc(messageId);
     const msgDoc = await msgRef.get();
 
@@ -3776,6 +3943,8 @@ app.post("/api/chats/:chatId/messages/:messageId/reactions", requireLogin, async
 
     await msgRef.update({ reactions: currentReactions });
     messageCache.delete(chatId);
+    // メモリ側も更新（これをしないとリアクションが画面に出ない）
+    patchMemoryMessage(chatId, messageId, { reactions: currentReactions });
     return res.json({ ok: true, reactions: currentReactions });
   } catch (error) {
     console.error("リアクションエラー:", error);
@@ -3784,19 +3953,32 @@ app.post("/api/chats/:chatId/messages/:messageId/reactions", requireLogin, async
 });
 
 // アナウンス (ピン留め)
+//   🔐 2026-12-01: 権限チェックが無く、ログインしていれば誰でも
+//      全員グループのピン留めを消したり付けたりできた。
+//      → 全員グループは管理者のみ、それ以外はそのトークの参加者だけ。
 app.post("/api/chats/:chatId/announcement", requireLogin, async (req, res) => {
   if (!db) {
     return res.status(503).json({ error: "データベースが利用できません。" });
   }
 
   const chatId = req.params.chatId;
+  const myUid = req.user.uid;
   const { messageId, clear } = req.body;
 
   try {
+    if (chatId === "all_members") {
+      if (!(await isUserAdmin(myUid, req.user))) {
+        return res.status(403).json({ error: "全員グループのお知らせは管理者だけが変更できます。" });
+      }
+    } else if (!(await checkChatAccess(chatId, myUid))) {
+      return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+    }
+
     const chatRef = db.collection("chats").doc(chatId);
 
     if (clear) {
       await chatRef.update({ announcement: null });
+      bumpChatVersion(chatId);
       return res.json({ ok: true, announcement: null });
     }
 
@@ -3814,6 +3996,7 @@ app.post("/api/chats/:chatId/announcement", requireLogin, async (req, res) => {
     };
 
     await chatRef.update({ announcement });
+    bumpChatVersion(chatId);
     return res.json({ ok: true, announcement });
   } catch (error) {
     console.error("アナウンス設定エラー:", error);
@@ -4553,7 +4736,7 @@ app.use('/api/ai', (req, res, next) => {
   }
   // ※ Cloudflare Worker (myyajuu-ai-worker) が自身でFirebase IDトークンの署名・有効期限を検証するため透過転送
   next();
-}, async (req, res) => {
+}, requireLogin, async (req, res) => {
 
   const targetUrl = 'https://myyajuu-ai-worker.harumei-260329.workers.dev' + req.url;
   try {
@@ -7065,6 +7248,39 @@ function isAllowedMediaHost(host) {
   return MEDIA_ALLOWED_HOSTS.some((d) => h === d || h.endsWith("." + d));
 }
 
+// 🖼 チャット写真の配信（署名付きURL・読み取り専用）
+//   ・GET /api/chats/:chatId/messages は data:URL をこのURLに置き換えて返す。
+//   ・署名が合わない（他人がURLを作った）場合は 403。
+app.get("/api/media/chat/:chatId/:messageId", async (req, res) => {
+  const chatId = String(req.params.chatId || "");
+  const messageId = String(req.params.messageId || "");
+  const token = String(req.query.t || "");
+  const expect = signMedia(chatId, messageId);
+  if (!token || token.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expect))) {
+    return res.status(403).send("bad signature");
+  }
+  if (!db) return res.status(503).send("db unavailable");
+  try {
+    const snap = await dbRead("messages.media", () =>
+      db.collection("chats").doc(chatId).collection("messages").doc(messageId).get());
+    if (!snap.exists) return res.status(404).send("not found");
+    const d = snap.data() || {};
+    if (d.unsent) return res.status(410).send("unsent");
+    const url = String(d.imageUrl || "");
+    const m = /^data:([^;,]*)(;base64)?,([\s\S]*)$/.exec(url);
+    if (!m) return res.status(404).send("no image");
+    const mime = m[1] || "image/jpeg";
+    const buf = m[2] ? Buffer.from(m[3], "base64") : Buffer.from(decodeURIComponent(m[3]), "utf8");
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Content-Length", buf.length);
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return res.end(buf);
+  } catch (err) {
+    return res.status(500).send("media error");
+  }
+});
+
 app.get("/api/media", async (req, res) => {
   const raw = String(req.query.url || "");
   if (!raw) return res.status(400).send("url required");
@@ -8817,7 +9033,7 @@ app.get("/api/admin/users", requireLogin, requireAdmin, async (req, res) => {
         uid: doc.id,
         username: name,
         banned: d.banned === true || banned.includes(doc.id),
-        isAdmin: doc.id === KAMO_ADMIN_UID || matchesAdminName(name, settings) || d.role === "admin",
+        isAdmin: doc.id === KAMO_ADMIN_UID || (Array.isArray(settings.adminUids) && settings.adminUids.includes(doc.id)) || d.role === "admin",
         createdAt: d.createdAt && d.createdAt.toMillis ? d.createdAt.toMillis() : null,
         lastSeenAt: d.lastSeenAt && d.lastSeenAt.toMillis ? d.lastSeenAt.toMillis() : null
       });

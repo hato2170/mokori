@@ -104,6 +104,11 @@
     }
     .mail-address-input {
       flex: 1;
+      min-width: 0;
+      width: 100%;
+      max-width: 100%;
+      box-sizing: border-box;
+      text-overflow: ellipsis;
       background: #0f172a;
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -538,7 +543,7 @@
         fetchMessages(true);
       } catch (err) {
         input.value = "生成エラー: " + err.message;
-        alert("メアド発行エラー: " + err.message);
+        showToast("メアド発行エラー: " + err.message);
       }
     }
 

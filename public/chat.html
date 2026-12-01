@@ -1887,9 +1887,9 @@
 <script src="/brawl3d.js"></script>
 <script src="/fortnite3d.js"></script>
 <script src="/shogi.js?v=20261106_1"></script>
-<script src="/games.js?v=20261106_1"></script>
+<script src="/games.js?v=20261201_1"></script>
 <script src="/lobby.js?v=20261130_1"></script>
-<script src="/line_unlimited.js?v=20261105_25"></script>
+<script src="/line_unlimited.js?v=20261201_1"></script>
 
 <script>
   // Firebase 設定
@@ -2420,9 +2420,13 @@
       // 全体お知らせ・DB状態は1分に1回だけ確認
       if (pollTick % 20 === 0) loadAppConfig();
 
-      // 着信チェック (毎秒〜2秒で通話着信を自動検知)
+      // 着信チェック（開いているトーク）
       if (window.checkIncomingCallSignal && activeChatId) {
         window.checkIncomingCallSignal(activeChatId);
+      }
+      // 着信チェック（どのトークを見ていても鳴るように・横断）
+      if (window.pollIncomingCalls) {
+        window.pollIncomingCalls();
       }
 
       if (activeChatId && !isPollingMessages) {
@@ -2489,7 +2493,7 @@
       allChats = res.chats || [];
       window.allChats = allChats;
       const searchVal = document.getElementById("searchInput") ? document.getElementById("searchInput").value : "";
-      const currentSig = allChats.map(c => c.id + "_" + (c.lastMessage ? (c.lastMessage.id || c.lastMessage.text) : "") + "_" + (c.unread ? "1" : "0") + "_" + (c.id === activeChatId ? "act" : "")).join("|") + "_" + searchVal;
+      const currentSig = allChats.map(c => c.id + "_" + (c.lastMessage ? (c.lastMessage.id || c.lastMessage.text) : "") + "_" + (c.unread ? "1" : "0") + "_" + (c.unreadCount || 0) + "_" + (c.id === activeChatId ? "act" : "")).join("|") + "_" + searchVal;
       if (currentSig !== lastRenderedChatsSig) {
         lastRenderedChatsSig = currentSig;
         renderChatList();
@@ -2558,7 +2562,9 @@
         timeStr = formatChatTime(chat.lastMessageAt);
       }
 
-      const unreadBadge = chat.unread ? `<div class="unread-pill">1</div>` : "";
+      // 未読バッジは件数（サーバーが数えた unreadCount）。無ければ 1。
+      const unreadN = chat.unread ? (Number(chat.unreadCount) || 1) : 0;
+      const unreadBadge = unreadN > 0 ? `<div class="unread-pill">${unreadN > 99 ? "99+" : unreadN}</div>` : "";
 
       item.innerHTML = `
         <div class="avatar ${isGroup ? "group" : ""}">${avatarIcon}</div>
@@ -2646,7 +2652,7 @@
       });
       await loadFriends();
     } catch (err) {
-      alert(err.message);
+      showToast(err.message);
     }
   }
 
@@ -2662,7 +2668,7 @@
       // タブをトークに戻す
       document.getElementById("tabChats").click();
     } catch (err) {
-      alert(err.message);
+      showToast(err.message);
     }
   }
 
@@ -2717,12 +2723,14 @@
     const isGroup = activeChatData.type === "group" || isAll;
     const count = activeChatData.members ? activeChatData.members.length : 0;
     document.getElementById("roomTitle").textContent = activeChatData.name || "トーク";
-    document.getElementById("roomAvatar").textContent = isAll ? "🐐" : (isGroup ? "👥" : (activeChatData.name ? activeChatData.name.charAt(0) : "🐐"));
+    document.getElementById("roomAvatar").textContent = isAll ? "🐐" : (activeChatData.type === "keep" ? "📌" : (isGroup ? "👥" : (activeChatData.name ? activeChatData.name.charAt(0) : "🐐")));
     document.getElementById("roomSubtitle").textContent = isAll
       ? `全メンバー参加 (${count}人)`
       : (activeChatData.type === "ai"
         ? "専用AIアシスタント"
-        : (isGroup ? `${count}人のメンバー` : "1対1トーク"));
+        : (activeChatData.type === "keep"
+          ? "自分だけのメモ帳（ほかの人には見えません）"
+          : (isGroup ? `${count}人のメンバー` : "1対1トーク")));
   }
 
   function updateAnnouncement() {
@@ -3343,7 +3351,7 @@
       await loadMessages(false);
       await loadChats(false);
     } catch (err) {
-      alert("送信取り消しに失敗しました: " + err.message);
+      showToast("送信取り消しに失敗しました: " + err.message);
     }
   }
 
@@ -3358,7 +3366,7 @@
       activeChatData.announcement = res.announcement;
       updateAnnouncement();
     } catch (err) {
-      alert("アナウンスの設定に失敗しました: " + err.message);
+      showToast("アナウンスの設定に失敗しました: " + err.message);
     }
   }
 
@@ -3786,11 +3794,11 @@
             method: "POST",
             body: JSON.stringify({ username: res.user.username })
           });
-          alert(sent.message);
+          showToast(sent.message);
           resBox.textContent = "";
           document.getElementById("friendSearchName").value = "";
         } catch (err) {
-          alert(err.message);
+          showToast(err.message);
         }
       });
     } catch (err) {
@@ -3881,12 +3889,12 @@
   document.getElementById("createGroupSubmitBtn").addEventListener("click", async () => {
     const name = document.getElementById("groupNameInput").value.trim();
     if (!name) {
-      alert("グループ名を入力してください。");
+      showToast("グループ名を入力してください。");
       return;
     }
     const checked = Array.from(document.querySelectorAll('input[name="groupMemberUid"]:checked')).map((c) => c.value);
     if (checked.length === 0) {
-      alert("グループに追加する友達を1人以上選択してください。");
+      showToast("グループに追加する友達を1人以上選択してください。");
       return;
     }
 
@@ -3903,7 +3911,7 @@
       await loadChats();
       openChat(res.chat.id);
     } catch (err) {
-      alert(err.message);
+      showToast(err.message);
     }
   });
 
@@ -4001,7 +4009,7 @@
   document.getElementById("groupInviteSubmitBtn").addEventListener("click", async () => {
     const checked = Array.from(document.querySelectorAll('input[name="inviteMemberUid"]:checked')).map((c) => c.value);
     if (checked.length === 0) {
-      alert("招待する友達を選択してください。");
+      showToast("招待する友達を選択してください。");
       return;
     }
     try {
@@ -4012,7 +4020,7 @@
       document.getElementById("groupSettingsModal").classList.add("hidden");
       await openChat(activeChatId);
     } catch (err) {
-      alert(err.message);
+      showToast(err.message);
     }
   });
 
@@ -4029,7 +4037,7 @@
       activeChatData = null;
       await loadChats();
     } catch (err) {
-      alert(err.message);
+      showToast(err.message);
     }
   });
 
@@ -4096,10 +4104,10 @@
   });
 
   function updateTotalUnread() {
-    const total = allChats.filter((c) => c.unread).length;
+    const total = allChats.reduce((n, c) => n + (c && c.unread ? (Number(c.unreadCount) || 1) : 0), 0);
     const badge = document.getElementById("totalUnreadBadge");
     if (total > 0) {
-      badge.textContent = total;
+      badge.textContent = total > 99 ? "99+" : total;
       badge.classList.remove("hidden");
     } else {
       badge.classList.add("hidden");
@@ -4263,7 +4271,7 @@
         preview.innerHTML = `<img src="${compressedDataUrl}" style="width:100%;height:100%;object-fit:cover;">`;
       }
     } catch (err) {
-      alert("画像の読み込み・最適化に失敗しました。");
+      showToast("画像の読み込み・最適化に失敗しました。");
     }
   };
 
@@ -4296,7 +4304,7 @@
     const newStatus = statusInput ? statusInput.value.trim() : "";
 
     if (!newUsername) {
-      alert("ユーザー名を入力してください。");
+      showToast("ユーザー名を入力してください。");
       return;
     }
 
@@ -4316,14 +4324,14 @@
         })
       });
 
-      alert("🎉 プロフィールを保存しました！");
+      showToast("🎉 プロフィールを保存しました！");
       window.closeProfileModal();
       if (currentUser) {
         currentUser.displayName = newUsername;
       }
       await loadChats(false);
     } catch (err) {
-      alert(err.message || "プロフィールの保存に失敗しました。");
+      showToast(err.message || "プロフィールの保存に失敗しました。");
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
@@ -4410,14 +4418,14 @@
         method: "POST",
         body: JSON.stringify({ targetUid, username: targetName })
       });
-      alert(`🎉 ${targetName} さんに友達申請を送りました！`);
+      showToast(`🎉 ${targetName} さんに友達申請を送りました！`);
       if (btn) {
         btn.textContent = "✅ 申請済み";
         btn.style.background = "#64748b";
       }
       await loadFriends();
     } catch (err) {
-      alert(err.message || "友達申請に失敗しました。");
+      showToast(err.message || "友達申請に失敗しました。");
       if (btn) {
         btn.disabled = false;
         btn.textContent = "➕ 友達追加（申請を送る）";

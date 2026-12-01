@@ -127,6 +127,22 @@
     element.textContent = message;
   }
 
+  // 🍞 トースト表示（iPadOSのネイティブalertは固まる原因になるため使わない）
+  let toastTimer = null;
+  function showToast(text, ms = 2600) {
+    let el = document.getElementById("appToast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "appToast";
+      el.style.cssText = "position:fixed;left:50%;bottom:80px;transform:translateX(-50%);max-width:86vw;padding:10px 16px;border-radius:12px;background:rgba(40,40,36,.92);color:#fff;font-size:13px;line-height:1.5;z-index:10000;text-align:center;pointer-events:none;opacity:0;transition:opacity .18s ease;";
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.style.opacity = "1";
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.style.opacity = "0"; }, ms);
+  }
+
   async function api(path, options = {}) {
     if (!currentUser) {
       throw new Error("先にログインしてください。");
@@ -172,7 +188,7 @@
         try {
           await onClick();
         } catch (error) {
-          alert(error.message);
+          showToast(error.message);
         } finally {
           button.disabled = false;
         }
@@ -204,7 +220,7 @@
           body: JSON.stringify({ username: result.user.username })
         });
 
-        alert(sent.message);
+        showToast(sent.message);
       });
     } catch (error) {
       showMessage(searchResult, error.message);
@@ -229,7 +245,7 @@
             body: JSON.stringify({ requestId: request.requestId })
           });
 
-          alert(result.message);
+          showToast(result.message);
           await loadAll();
         });
       }

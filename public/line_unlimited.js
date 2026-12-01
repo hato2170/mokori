@@ -258,7 +258,7 @@
         method: "PUT",
         body: JSON.stringify({ bgm: song })
       });
-      alert(`🎵 プロフィールBGMを「${song.trackName} - ${song.artistName}」に設定しました！`);
+      callToast(`🎵 プロフィールBGMを「${song.trackName} - ${song.artistName}」に設定しました！`);
       window.renderBgmWidget();
     } catch (e) {
       console.warn("BGM save error:", e);
@@ -357,6 +357,9 @@
   let callRingtoneInterval = null;
   let isCallMuted = false;
   let activeCallSession = null;
+  // 📞 いま着信しているトーク（開いていないトークの着信も受けられるように保持）
+  let incomingCallChatId = null;
+  let incomingCallPollTimer = null;
 
   // 日本式コール音 (400Hz + 16Hz変調 1秒発音・2秒無音のリピート)
   function startRingtoneSound(isIncoming = false) {
@@ -535,6 +538,25 @@
   // WebRTC ピア接続管理
   let rtcPeerConnection = null;
   let remoteAudioElement = null;
+  // 🧊 remoteDescription を設定する前に届いた ICE candidate は捨てずにキューにためる
+  //    （キャリア回線・校内Wi-Fiのように candidate の到着が前後すると、
+  //      addIceCandidate が失敗して「つながらない」典型パターンになる）
+  let pendingIceCandidates = [];
+
+  async function flushPendingIceCandidates() {
+    if (!rtcPeerConnection) return;
+    const queue = pendingIceCandidates.slice();
+    pendingIceCandidates = [];
+    for (const cand of queue) {
+      try { await rtcPeerConnection.addIceCandidate(new RTCIceCandidate(cand)); } catch (_) {}
+    }
+  }
+
+  async function applyRemoteDescription(desc) {
+    if (!rtcPeerConnection) return;
+    await rtcPeerConnection.setRemoteDescription(desc);
+    await flushPendingIceCandidates();
+  }
 
   function ensureRemoteAudioElement() {
     if (!remoteAudioElement) {
@@ -554,10 +576,14 @@
       const pc = new RTCPeerConnection({
         iceServers: [
           { urls: "stun:stun.l.google.com:19302" },
-          { urls: "stun:stun1.l.google.com:19302" }
-        ]
+          { urls: "stun:stun1.l.google.com:19302" },
+          { urls: "stun:stun2.l.google.com:19302" },
+          { urls: "stun:stun.services.mozilla.com" }
+        ],
+        iceCandidatePoolSize: 4
       });
       rtcPeerConnection = pc;
+      pendingIceCandidates = [];
 
       if (callMediaStream) {
         callMediaStream.getTracks().forEach(track => pc.addTrack(track, callMediaStream));
@@ -629,17 +655,24 @@
             if (!sig) continue;
             try {
               if (sig.type === "offer" && !isCaller) {
-                await rtcPeerConnection.setRemoteDescription(new RTCSessionDescription({ type: "offer", sdp: sig.sdp }));
+                await applyRemoteDescription(new RTCSessionDescription({ type: "offer", sdp: sig.sdp }));
                 const answer = await rtcPeerConnection.createAnswer();
                 await rtcPeerConnection.setLocalDescription(answer);
                 await window.api(`/api/calls/${chatId}/signal`, {
                   method: "POST",
                   body: JSON.stringify({ signal: { type: "answer", sdp: answer.sdp } })
                 });
+                await flushPendingIceCandidates();
               } else if (sig.type === "answer" && isCaller) {
-                await rtcPeerConnection.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: sig.sdp }));
+                await applyRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: sig.sdp }));
               } else if (sig.type === "candidate" && sig.candidate) {
-                await rtcPeerConnection.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {});
+                if (!rtcPeerConnection.remoteDescription) {
+                  pendingIceCandidates.push(sig.candidate);
+                } else {
+                  await rtcPeerConnection.addIceCandidate(new RTCIceCandidate(sig.candidate)).catch(() => {
+                    pendingIceCandidates.push(sig.candidate);
+                  });
+                }
               }
             } catch (sigErr) {
               console.warn("Signal process error:", sigErr);
@@ -729,7 +762,7 @@
       if (callAudioCtx) {
         const cur = callAudioCtx.state;
         if (cur === "running") {
-          alert("🔊 スピーカー出力を切り替えました（最大音量）");
+          callToast("🔊 スピーカー出力を切り替えました（最大音量）");
         }
       }
     } catch(e){}
@@ -741,7 +774,8 @@
     if (incModal) incModal.classList.add("hidden");
     stopRingtoneSound();
 
-    const chatId = window.activeChatId;
+    // 開いていないトークの着信でも受けられるように、着信元の chatId を使う
+    const chatId = incomingCallChatId || window.activeChatId;
     if (!chatId) return;
 
     const modal = document.getElementById("voiceCallModal");
@@ -757,9 +791,14 @@
       }
     } catch(e){}
 
+    // 🔧 2026-12-01: 受ける側が RTCPeerConnection を作っていなかったため、
+    //    発信側の offer に answer を返せず「つながらない」ままだった。
+    setupWebRTC(chatId, false);
+
     try {
       const res = await window.api(`/api/calls/${chatId}/join`, { method: "POST" });
       activeCallSession = res.call;
+      incomingCallChatId = null;
       startCallWatcher(chatId);
       playCallConnectedChime();
       if (statusEl) statusEl.textContent = "📞 音声通話中";
@@ -774,33 +813,64 @@
         if (timerEl) timerEl.textContent = `${mins}:${secs}`;
       }, 1000);
     } catch(err) {
-      alert("通話の接続に失敗しました: " + err.message);
+      callToast("通話の接続に失敗しました: " + (err && err.message ? err.message : "通信エラー"));
+      incomingCallChatId = null;
       window.endVoiceCall(false);
     }
   };
 
-  // 着信を拒否
-  window.rejectIncomingCall = function () {
+  // 着信を拒否（サーバーにも伝えて、相手の呼び出しを止める）
+  window.rejectIncomingCall = async function () {
     const incModal = document.getElementById("incomingCallModal");
     if (incModal) incModal.classList.add("hidden");
     stopRingtoneSound();
+
+    const chatId = incomingCallChatId || window.activeChatId;
+    incomingCallChatId = null;
+    if (!chatId) return;
+    try {
+      await window.api(`/api/calls/${chatId}/reject`, { method: "POST" });
+      callToast("着信を拒否しました");
+    } catch (e) {
+      callToast("着信を拒否できませんでした。もう一度試してみてください。");
+    }
   };
 
-  // 着信チェック (ポーリングから呼ばれる)
+  function showIncomingCallModal(chatId, callerName) {
+    const incModal = document.getElementById("incomingCallModal");
+    const nameEl = document.getElementById("incomingCallerName");
+    if (!incModal) return;
+    incomingCallChatId = chatId;
+    if (nameEl) nameEl.textContent = `${callerName || "友だち"} からの無料通話`;
+    if (incModal.classList.contains("hidden")) {
+      incModal.classList.remove("hidden");
+      startRingtoneSound(true);
+    }
+  }
+
+  // 着信チェック（開いているトーク）
   window.checkIncomingCallSignal = async function (chatId) {
     if (!chatId || activeCallSession) return;
     try {
       const res = await window.api(`/api/calls/${chatId}`);
       const call = res.call;
       if (call && call.status === "ringing" && window.currentUser && call.callerUid !== window.currentUser.uid) {
-        const incModal = document.getElementById("incomingCallModal");
-        const nameEl = document.getElementById("incomingCallerName");
-        if (incModal && incModal.classList.contains("hidden")) {
-          if (nameEl) nameEl.textContent = `${call.callerName || "友だち"} からの無料通話`;
-          incModal.classList.remove("hidden");
-          startRingtoneSound(true);
-        }
+        showIncomingCallModal(chatId, call.callerName);
       }
+    } catch(e){}
+  };
+
+  // 着信チェック（どのトークを見・開いていなくても拾う・横断）
+  //   ⚠ 以前は「開いているトーク」の着信しか鳴らず、トーク一覧や別トークを見ていると
+  //      着信に気づけなかった。chat.html のポーリングからこれを呼ぶ。
+  window.pollIncomingCalls = async function () {
+    if (!window.currentUser || activeCallSession) return;
+    const incModal = document.getElementById("incomingCallModal");
+    if (incModal && !incModal.classList.contains("hidden")) return; // すでに鳴っている
+    try {
+      const res = await window.api("/api/calls/incoming");
+      const list = (res && res.calls) || [];
+      if (list.length > 0) showIncomingCallModal(list[0].chatId, list[0].callerName);
     } catch(e){}
   };
 
@@ -866,7 +936,7 @@
       });
       window.loadChatAlbums();
     } catch(e) {
-      alert("アルバム作成に失敗しました。");
+      callToast("アルバム作成に失敗しました。");
     }
   };
 
@@ -938,7 +1008,7 @@
       });
       window.loadChatNotes();
     } catch(e) {
-      alert("ノート作成に失敗しました。");
+      callToast("ノート作成に失敗しました。");
     }
   };
 
@@ -1011,7 +1081,7 @@
       });
       window.loadChatPolls();
     } catch(e) {
-      alert("投票に失敗しました。");
+      callToast("投票に失敗しました。");
     }
   };
 
@@ -1029,7 +1099,7 @@
       });
       window.loadChatPolls();
     } catch(e) {
-      alert("投票作成に失敗しました。");
+      callToast("投票作成に失敗しました。");
     }
   };
 
@@ -1147,7 +1217,7 @@
               await window.api(`/api/voom/posts/${post.id}`, { method: "DELETE" });
               window.loadVoomPosts();
             } catch (err) {
-              alert("削除に失敗しました: " + err.message);
+              callToast("削除に失敗しました: " + err.message);
             }
           };
 
@@ -1161,7 +1231,7 @@
               });
               window.loadVoomPosts();
             } catch (err) {
-              alert("編集に失敗しました: " + err.message);
+              callToast("編集に失敗しました: " + err.message);
             }
           };
         }
@@ -1201,7 +1271,7 @@
       });
       window.loadVoomPosts();
     } catch(e) {
-      alert("投稿に失敗しました: " + e.message);
+      callToast("投稿に失敗しました: " + e.message);
     }
   };
 

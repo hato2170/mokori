@@ -83,8 +83,21 @@
       } catch (_) {}
       try {
         if (window.caches) {
-          const cache = await caches.open("mokori-sw-v4-2026-11-30");
-          const r = (await cache.match("/__notice")) || (await caches.match("/__notice"));
+          // ⚠ 以前はキャッシュ名を "mokori-sw-v4-..." と直書きしていたため、
+          //    sw.js が v5 に上がった時点で保存済みのお知らせが読めなくなった。
+          //    名前を決め打ちせず、保存されているすべてのキャッシュから探す。
+          let r = null;
+          try { r = await caches.match("/__notice"); } catch (_) {}
+          if (!r) {
+            const keys = await caches.keys();
+            for (const key of keys) {
+              try {
+                const c = await caches.open(key);
+                const hit = await c.match("/__notice");
+                if (hit) { r = hit; break; }
+              } catch (_) {}
+            }
+          }
           if (r) {
             const j = await r.json();
             if (j && j.active && j.message) showNotice(j.message, "mokori-admin（保存版）");

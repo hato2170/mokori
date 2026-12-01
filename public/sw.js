@@ -4,7 +4,7 @@
      （アプリの画面をキャッシュしておき、通信できないときはそれを返す）
    ・API（/api/...）は絶対にキャッシュしない（古いメッセージを見せないため）
    ==================================================== */
-const VERSION = "mokori-sw-v5-2026-11-30";
+const VERSION = "mokori-sw-v6-2026-12-01";
 const ADMIN_NOTICE_URL = "https://mokori-admin.onrender.com/api/notice";
 const SHELL = [
   "/",

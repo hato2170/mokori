@@ -10,6 +10,24 @@
   let gameAudioCtx = null;
   const CRAZYGAMES_BRAWL_URL = "https://www.crazygames.com/game/brawl-squad";
 
+  // 🍞 画面内トースト（iPadOSのネイティブalertは固まる原因になるため使わない）
+  function showToast(text, ms = 2600) {
+    if (typeof window.showToast === "function" && window.showToast !== showToast) {
+      return window.showToast(text, ms);
+    }
+    let el = document.getElementById("gameToast");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "gameToast";
+      el.style.cssText = "position:fixed;left:50%;bottom:90px;transform:translateX(-50%);max-width:86vw;padding:10px 16px;border-radius:12px;background:rgba(40,40,36,.92);color:#fff;font-size:13px;line-height:1.5;z-index:10000;text-align:center;pointer-events:none;opacity:0;transition:opacity .18s ease;";
+      document.body.appendChild(el);
+    }
+    el.textContent = text;
+    el.style.opacity = "1";
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => { el.style.opacity = "0"; }, ms);
+  }
+
   function playTone(freq, type = "sine", duration = 0.1) {
     try {
       if (!gameAudioCtx) {
@@ -173,7 +191,7 @@
   // --------------------------------------------------
   window.openGameForwardDialog = function () {
     if (!activeGame) {
-      alert("ゲームを開始してから転送してください。");
+      showToast("ゲームを開始してから転送してください。");
       return;
     }
     const modal = document.getElementById("gameForwardModal");
@@ -250,11 +268,11 @@
       });
 
       window.closeGameForwardDialog();
-      alert(`「${chatName || "トーク"}」に対戦招待カードを転送しました！`);
+      showToast(`「${chatName || "トーク"}」に対戦招待カードを転送しました！`);
       if (window.loadChats) window.loadChats(false);
       if (window.activeChatId === chatId && window.loadMessages) window.loadMessages(false);
     } catch (err) {
-      alert("転送に失敗しました: " + err.message);
+      showToast("転送に失敗しました: " + err.message);
     }
   }
 
@@ -1282,7 +1300,7 @@
     document.getElementById("dfPlayBtn").onclick = () => {
       if (!isMyTurn()) return;
       if (selectedIdx === null) {
-        alert("出すカードをタップしてください。");
+        showToast("出すカードをタップしてください。");
         return;
       }
       const c = pHand.splice(selectedIdx, 1)[0];
@@ -2230,7 +2248,7 @@ function checkSolitaireWinCondition() {
   const totalFound = solFoundations.reduce((acc, f) => acc + f.length, 0);
   if (totalFound === 52) {
     setTimeout(() => {
-      alert("🎉 祝・クリア！ソリティア完成おめでとうございます！スコア: " + solScore);
+      showToast("🎉 祝・クリア！ソリティア完成おめでとうございます！スコア: " + solScore);
     }, 200);
     return;
   }
