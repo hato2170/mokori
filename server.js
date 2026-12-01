@@ -14,6 +14,7 @@ const express = require("express");
 const admin = require("firebase-admin");
 const bcrypt = require("bcryptjs");
 const { generateAiReply, aiErrorText } = require("./lib/ai-reply");
+const { createIceServersProvider } = require("./lib/turn-ice");
 
 const app = express();
 app.set("trust proxy", 1);
@@ -3607,39 +3608,12 @@ app.post("/api/calls/:chatId/start", requireLogin, async (req, res) => {
 //   ・TURN の API キーはサーバー側の環境変数だけに置き、クライアントの JS には絶対に出さない。
 //   ・METERED_TURN_DOMAIN / METERED_TURN_API_KEY が未設定・取得失敗のときは
 //     従来どおり公開 STUN 4系統へフォールバックする（通話自体は今までどおり動く）。
+//   ・取得ロジックは lib/turn-ice.js（テスト: tests/turn-ice.test.js）
 //   ※ /api/calls/:chatId より先に登録する（後だと chatId="ice-servers" と解釈される）
-const PUBLIC_STUN_ICE_SERVERS = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
-  { urls: "stun:stun2.l.google.com:19302" },
-  { urls: "stun:stun.services.mozilla.com" }
-];
-let meteredIceCache = { at: 0, value: null };
+const getCallIceServers = createIceServersProvider();
 app.get("/api/calls/ice-servers", requireLogin, async (req, res) => {
-  const fallback = () => res.json({ ok: true, turn: false, iceServers: PUBLIC_STUN_ICE_SERVERS });
-  const domain = String(process.env.METERED_TURN_DOMAIN || "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, "");
-  const apiKey = String(process.env.METERED_TURN_API_KEY || "").trim();
-  if (!domain || !apiKey) return fallback();
-
-  // 一時クレデンシャルは有効期限が長いので10分キャッシュ（呼び出しごとに Metered を叩かない）
-  if (meteredIceCache.value && Date.now() - meteredIceCache.at < 10 * 60 * 1000) {
-    return res.json({ ok: true, turn: true, iceServers: meteredIceCache.value });
-  }
-
-  try {
-    const url = `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`;
-    const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (!r.ok) throw new Error("metered HTTP " + r.status);
-    const list = await r.json();
-    if (!Array.isArray(list) || !list.length) throw new Error("metered returned no ice servers");
-    // TURN が落ちていても STUN だけで繋がるように、公開 STUN も後ろに足しておく
-    const iceServers = [...list, ...PUBLIC_STUN_ICE_SERVERS];
-    meteredIceCache = { at: Date.now(), value: iceServers };
-    return res.json({ ok: true, turn: true, iceServers });
-  } catch (err) {
-    console.warn("[calls/ice-servers] Metered TURN 取得失敗 → 公開STUNへフォールバック:", err && err.message);
-    return fallback();
-  }
+  const result = await getCallIceServers();
+  return res.json({ ok: true, turn: result.turn, iceServers: result.iceServers });
 });
 
 // 📞 自分あての着信中一覧（どのトークを見ていても着信に気づけるようにする）
