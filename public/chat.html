@@ -2778,6 +2778,10 @@
       if (res && res.notModified) return; // 変わっていない（通信量ほぼゼロ）
       const msgs = res.messages || [];
       latestMessages = msgs;
+      // まだ過去ログを開いていないとき、件数が上限より少なければ「もっと前」は無い
+      if (olderMessages.length === 0) {
+        hasMoreOlder = msgs.length >= 60;
+      }
 
       // 開いているチャットで未読メッセージがあれば自動で既読送信
       if (currentUser && msgs.some(m => m.senderUid !== currentUser.uid && (!m.readBy || !m.readBy.includes(currentUser.uid)))) {

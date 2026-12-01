@@ -2684,7 +2684,7 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
     } else {
       // キャッシュ未生成のときに1通だけのキャッシュを作ると、以降の読み込みで
       // 過去ログが全部消えて見えてしまう。ここでは何もせず、次の読み込みで
-      // DBから最新250件を取らせる（クライアントは送信直後に再取得する）。
+      // DBから最新60件を取らせる（クライアントは送信直後に再取得する）。
     }
 
     const now = admin.firestore.FieldValue.serverTimestamp();
