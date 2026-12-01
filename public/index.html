@@ -516,8 +516,10 @@
             : error.code === "auth/invalid-custom-token"
             ? "認証設定を確認する必要があります。"
             : error.message || "エラーが発生しました。";
-        // パスワード違いなどでも、どうしてもつながらないとき用に切替リンクは出しておく
-        showMirrorHint(usernameValue);
+        // パスワード違いなど（想定内の失敗）ではサーバーは生きているので、予備の案内は出さない。
+        // 通信失敗・タイムアウトなど、本当につながらないときだけ「予備サーバーで試す」を出す。
+        if (error && error.expected) hideMirrorHint();
+        else showMirrorHint(usernameValue);
       } finally {
         submitButton.disabled = false;
         submitButton.textContent =
