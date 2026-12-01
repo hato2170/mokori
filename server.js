@@ -1471,6 +1471,21 @@ app.post("/api/d1/selftest", async (req, res) => {
           proto: fv ? Object.getPrototypeOf(fv) && Object.getPrototypeOf(fv).constructor && Object.getPrototypeOf(fv).constructor.name : null
         };
       } catch (e) { out.checks.fieldValueDiag = String(e.message || e); }
+      try {
+        const au = admin.firestore.FieldValue.arrayUnion("x", "y");
+        out.checks.arrayUnionDiag = {
+          ctor: au && au.constructor && au.constructor.name,
+          own: au ? Object.getOwnPropertyNames(au) : null,
+          elements: au && au.elements,
+          operand: au && au.operand
+        };
+        const inc = admin.firestore.FieldValue.increment(3);
+        out.checks.incrementDiag = {
+          ctor: inc && inc.constructor && inc.constructor.name,
+          own: inc ? Object.getOwnPropertyNames(inc) : null,
+          operand: inc && inc.operand
+        };
+      } catch (e) { out.checks.arrayUnionDiag = String(e.message || e); }
       const firstMsg = msgs.docs[0] ? (msgs.docs[0].data() || {}) : {};
       out.checks.messageCreatedAtOk = Boolean(firstMsg.createdAt && typeof firstMsg.createdAt.toMillis === "function");
       out.checks.messageCreatedAtType = firstMsg.createdAt ? typeof firstMsg.createdAt : "none";
