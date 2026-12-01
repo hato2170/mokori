@@ -2667,6 +2667,12 @@
   async function openChat(chatId) {
     activeChatId = chatId;
     window.activeChatId = chatId;
+    // 別のトークに移動したら過去ログの読み込み状態をリセット
+    olderMessages = [];
+    latestMessages = [];
+    hasMoreOlder = true;
+    isLoadingOlder = false;
+    lastRenderedMessagesSig = "";
     stopAiTyping();
     replyingTo = null;
     updateReplyingBar();
@@ -2730,19 +2736,56 @@
 
   // メッセージの読み込み & 描画 (DOM破棄抑制)
   let lastRenderedMessagesSig = "";
+  let latestMessages = [];   // 直近に取得したメッセージ（新着側）
+  let olderMessages = [];    // 「もっと前のメッセージ」で読み込んだ過去ログ
+  let hasMoreOlder = true;   // さらに前があるか
+  let isLoadingOlder = false;
+
+  // 📜 もっと前のメッセージを読む（初期表示は直近60件だけ読み取りを減らしている）
+  async function loadOlderMessages() {
+    if (isLoadingOlder || !activeChatId || !hasMoreOlder) return;
+    const beforeId = olderMessages.length
+      ? olderMessages[0].id
+      : (latestMessages[0] && latestMessages[0].id);
+    if (!beforeId) { hasMoreOlder = false; return; }
+    isLoadingOlder = true;
+    const container = document.getElementById("messagesContainer");
+    const prevHeight = container.scrollHeight;
+    const prevTop = container.scrollTop;
+    try {
+      const res = await api(`/api/chats/${activeChatId}/messages/history?beforeId=${encodeURIComponent(beforeId)}&limit=40`);
+      const got = (res && res.messages) || [];
+      hasMoreOlder = Boolean(res && res.hasMore) && got.length > 0;
+      // 同じIDを二重に入れない
+      const known = new Set([...olderMessages, ...latestMessages].map((m) => m.id));
+      olderMessages = [...got.filter((m) => !known.has(m.id)), ...olderMessages];
+      lastRenderedMessagesSig = "";
+      renderMessages(olderMessages.concat(latestMessages));
+      // 読み込み前の位置を保つ（勝手に下へ飛ばない）
+      const container2 = document.getElementById("messagesContainer");
+      container2.scrollTop = prevTop + (container2.scrollHeight - prevHeight);
+    } catch (err) {
+      console.warn("Older messages load error:", err);
+    } finally {
+      isLoadingOlder = false;
+    }
+  }
+
   async function loadMessages(forceScrollBottom = false) {
     if (!activeChatId) return;
     try {
       const res = await api(`/api/chats/${activeChatId}/messages`);
       if (res && res.notModified) return; // 変わっていない（通信量ほぼゼロ）
       const msgs = res.messages || [];
+      latestMessages = msgs;
 
       // 開いているチャットで未読メッセージがあれば自動で既読送信
       if (currentUser && msgs.some(m => m.senderUid !== currentUser.uid && (!m.readBy || !m.readBy.includes(currentUser.uid)))) {
         api(`/api/chats/${activeChatId}/read`, { method: "POST" }).catch(() => {});
       }
 
-      const currentSig = activeChatId + "_" + msgs.map(m => m.id + "_" + (m.unsent ? "1" : "0") + "_" + (m.readBy ? m.readBy.length + ":" + m.readBy.join(",") : "") + "_" + (m.reactions ? JSON.stringify(m.reactions) : "")).join("|");
+      const shown = olderMessages.concat(msgs);
+      const currentSig = activeChatId + "_" + shown.map(m => m.id + "_" + (m.unsent ? "1" : "0") + "_" + (m.readBy ? m.readBy.length + ":" + m.readBy.join(",") : "") + "_" + (m.reactions ? JSON.stringify(m.reactions) : "")).join("|");
       if (currentSig === lastRenderedMessagesSig && !forceScrollBottom) {
         return;
       }
@@ -2751,7 +2794,7 @@
       const container = document.getElementById("messagesContainer");
       const wasAtBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 60;
 
-      renderMessages(msgs);
+      renderMessages(shown);
 
       if (forceScrollBottom || wasAtBottom) {
         requestAnimationFrame(() => {
@@ -2771,6 +2814,17 @@
     if (messages.length === 0) {
       container.innerHTML = `<div style="text-align:center;padding:40px;color:var(--text-muted);font-size:13px;">🐐 メッセージを送って会話を始めましょう！</div>`;
       return;
+    }
+
+    // 📜 もっと前のメッセージ（初期表示は直近60件なので、必要なときだけ読む）
+    if (hasMoreOlder) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.id = "loadOlderBtn";
+      moreBtn.textContent = isLoadingOlder ? "読み込み中…" : "⬆ もっと前のメッセージを見る";
+      moreBtn.style.cssText = "display:block;margin:8px auto 4px;padding:6px 14px;border-radius:16px;border:1px solid #e2ded4;background:#fff;color:#7a776e;font-size:12px;";
+      moreBtn.addEventListener("click", () => { loadOlderMessages(); });
+      container.appendChild(moreBtn);
     }
 
     let lastDateStr = "";

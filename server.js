@@ -170,7 +170,7 @@ const dbHealth = {
   lastErrorWhere: "",
   lastErrorAt: 0,
   degradedUntil: 0,
-  counters: { errors: 0, quotaErrors: 0, reads: 0, writes: 0 },
+  counters: { errors: 0, quotaErrors: 0, reads: 0, writes: 0, readLabels: {} },
   startedAt: Date.now()
 };
 
@@ -231,6 +231,12 @@ function withTimeout(promise, ms, label) {
 
 async function dbRead(where, fn) {
   dbHealth.counters.reads++;
+  // 📊 どの処理が読み取りを使っているかをラベル別に数える（/api/health で確認できる）
+  {
+    const labels = dbHealth.counters.readLabels;
+    const key = String(where || "unknown");
+    labels[key] = (labels[key] || 0) + 1;
+  }
   try {
     const r = await withTimeout(Promise.resolve().then(fn), DB_TIMEOUT_MS, where);
     noteDbSuccess();
@@ -261,8 +267,7 @@ function rebuildCaches(reason) {
     userNamesCache = { map: new Map(), at: 0 };
     appSettings.at = 0;
     messageCache.clear();
-    // メッセージは消さずに「次に開いたときDBから取り直す」状態にする
-    memoryChatMessages.clear();
+    // ⚠ メッセージのメモリは残す（消すと次のオープンでまた全件読み直し＝クォータ消費）
     readReceiptThrottle.clear();
     if (db) {
       loadChatsIndex(true).catch(() => {});
@@ -443,7 +448,11 @@ const messageCache = new Map();
 const memoryChatMessages = new Map(); // chatId -> Array<msg>
 const memoryGameRooms = new Map();     // roomId -> roomObject
 const sentClientIds = new Map();       // chatId -> Map(clientId -> messageId) 二重送信防止
-const MAX_MEM_MESSAGES = 250;
+// ⚠ 2026-12-01: 250→60に縮小。1回チャットを開くたびに250件（＝250読み取り）を
+//    取っていたため、再起動・キャッシュ失効のたびに無料枠5万を一気に食っていた。
+//    画面には直近60件を出し、それより前は「もっと前のメッセージ」で必要分だけ読む。
+const MAX_MEM_MESSAGES = 60;
+const MESSAGE_HISTORY_PAGE = 40; // 「もっと前のメッセージ」1回あたりの取得件数
 
 async function getChatMessagesFast(chatId) {
   if (memoryChatMessages.has(chatId)) {
@@ -745,7 +754,9 @@ async function ensureAllMembersGroup() {
 //    ユーザー読み取りが毎分走り、無料枠の読み取りクォータをただで食っていた。
 //    改名・新規登録時は invalidateUserNamesCache() で即時更新される。
 // ----------------------------------------------------
-const USER_NAMES_TTL_MS = 10 * 60 * 1000;
+// ⚠ 2026-12-01: 10分→60分。全ユーザー分（約17件）を読み直すため、短いと無駄に効く。
+//    改名・新規登録時は invalidateUserNamesCache()/setCachedUserName() で即時更新する。
+const USER_NAMES_TTL_MS = 60 * 60 * 1000;
 let userNamesCache = { map: new Map(), at: 0 };
 
 async function getUserNamesMap(force = false) {
@@ -789,7 +800,10 @@ function setCachedUserName(uid, username) {
 //   ・いまはチャット全体（数十件）を60秒ごとに1回だけ読み、あとはメモリで
 //   　ユーザーごとの一覧を組み立てる。書き込み時はその場でメモリにも反映する。
 // ====================================================
-const CHATS_INDEX_TTL_MS = 60 * 1000;
+// ⚠ 2026-12-01: 60秒→10分。1回の更新で全チャット（約55件）を読むため、
+//    60秒だと稼働中だけで1日8千件近く消費していた。
+//    発言・新規トーク・既読はこのサーバー内でいまも即時反映している（メモリ更新）。
+const CHATS_INDEX_TTL_MS = 10 * 60 * 1000;
 let chatsIndex = { map: new Map(), at: 0, loading: null };
 
 function applyChatDocument(chatId, data, merge = true) {
@@ -949,9 +963,9 @@ async function syncRenamedUserInChats(uid, newName) {
 //    ・ここでは全員グループの同期とユーザー名キャッシュの先読みだけを行う
 setTimeout(() => {
   if (db) {
+    // ⚠ 2026-12-01: 起動時に全ユーザー（約17件）と全チャット（約55件）を先読みしていたのを廃止。
+    //    スリープ復帰のたびに無駄に読み取りを消費するため、必要になったときに読み込む。
     ensureAllMembersGroup().catch(() => {});
-    getUserNamesMap(true).catch(() => {});
-    loadChatsIndex(true).catch(() => {});
   }
 }, 1500);
 
@@ -1198,6 +1212,11 @@ app.get("/api/health", (req, res) => {
     dbReason: dbHealth.reason || "",
     uptimeSec: Math.round((Date.now() - dbHealth.startedAt) / 1000),
     counters: dbHealth.counters,
+    // 📊 読み取りを多く使っている処理（上位10件・再起動でリセット）
+    readLabels: Object.entries(dbHealth.counters.readLabels || {})
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10)
+      .reduce((acc, [k, v]) => { acc[k] = v; return acc; }, {}),
     serverTime: new Date().toISOString()
   });
 });
@@ -2421,6 +2440,54 @@ app.get("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
   }
 });
 
+// 📜 もっと前のメッセージ（過去ログ）を必要な分だけ読む
+//   ・初期表示は直近60件だけにしたので、古い会話を見たいときはここを呼ぶ
+//   ・beforeId より前の MESSAGE_HISTORY_PAGE 件を返す（アンカー1件＋40件の読み取り）
+app.get("/api/chats/:chatId/messages/history", requireLogin, async (req, res) => {
+  if (!db) {
+    return res.status(503).json({ error: "データベースが利用できません。", dbBusy: true });
+  }
+  const chatId = String(req.params.chatId || "");
+  const myUid = req.user.uid;
+  const beforeId = String(req.query.beforeId || "");
+  const take = Math.min(60, Math.max(1, Number(req.query.limit) || MESSAGE_HISTORY_PAGE));
+
+  try {
+    const chatData = await getChatDocData(chatId);
+    if (!chatData) {
+      return res.status(404).json({ error: "チャットが見つかりません。" });
+    }
+    const isAllMembers = chatId === "all_members";
+    if (!isAllMembers && (!Array.isArray(chatData.members) || !chatData.members.includes(myUid))) {
+      return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
+    }
+
+    const col = db.collection("chats").doc(chatId).collection("messages");
+    let query = col.orderBy("createdAt", "desc").limit(take);
+
+    if (beforeId) {
+      const anchor = await dbRead("messages.anchor", () => col.doc(beforeId).get());
+      if (!anchor.exists) {
+        return res.json({ messages: [], hasMore: false });
+      }
+      query = col.orderBy("createdAt", "desc").startAfter(anchor).limit(take);
+    }
+
+    const snap = await dbRead("messages.history", () => query.get());
+    const msgs = [];
+    snap.forEach((doc) => msgs.push({ id: doc.id, ...doc.data() }));
+    msgs.reverse();
+
+    const names = await getUserNamesMap();
+    const named = names && names.size > 0 ? msgs.map((m) => freshSenderName(m, names)) : msgs;
+
+    return res.json({ messages: named, hasMore: snap.size === take, serverTime: Date.now() });
+  } catch (error) {
+    console.error("過去ログ取得エラー:", error);
+    return res.status(500).json({ error: "過去のメッセージの取得に失敗しました。" });
+  }
+});
+
 // 既読API (個別・グループ・全体・AIチャットの未読通知解除 & 既読者リスト更新)
 //  ⚠ 2026-11-30: 以前は呼ばれるたびに「直近50件を読み直してバッチ更新」していたため、
 //     新しい発言のたびに全員分×50件の読み取りが発生し、無料枠を一気に食っていた。
@@ -2435,12 +2502,14 @@ app.post("/api/chats/:chatId/read", requireLogin, async (req, res) => {
   const now = admin.firestore.Timestamp.now();
 
   try {
-    // 1. メモリ内メッセージのreadByを即時更新 (未キャッシュなら取得して同期)
+    // 1. メモリ内メッセージのreadByを即時更新
+    //    ⚠ 2026-12-01: キャッシュ未生成時に「最新60件を読み直す」のをやめた。
+    //    チャットを開くと GET messages と POST read がほぼ同時に走るため、
+    //    両方が全件読みして読み取りが二重になっていた。一覧の未読バッジは
+    //    readStatus（下の書き込み）だけで消えるので、readBy はキャッシュが
+    //    あるときだけ更新すれば足りる。
     let updatedCount = 0;
     const newlyReadIds = [];
-    if (!memoryChatMessages.has(chatId)) {
-      await getChatMessagesFast(chatId);
-    }
     const list = memoryChatMessages.get(chatId) || [];
     for (const m of list) {
       if (!m.readBy) m.readBy = [];
@@ -2522,10 +2591,14 @@ app.post("/api/chats/:chatId/messages", requireLogin, async (req, res) => {
       return res.status(403).json({ error: "このチャットへの参加権限がありません。" });
     }
 
-    const userDoc = await db.collection("users").doc(myUid).get();
-    const myUsername = userDoc.exists
-      ? (userDoc.data().username || "ユーザー")
-      : "ユーザー";
+    // 名前はユーザー名キャッシュから取る（毎通のFirestore読み取りを1件減らす）
+    const names = await getUserNamesMap();
+    let myUsername = names.get(myUid) || "";
+    if (!myUsername) {
+      const userDoc = await db.collection("users").doc(myUid).get().catch(() => null);
+      myUsername = userDoc && userDoc.exists ? (userDoc.data().username || "ユーザー") : "ユーザー";
+      if (myUsername && myUsername !== "ユーザー") setCachedUserName(myUid, myUsername);
+    }
 
     const type = req.body.type || "text"; // "text", "image", "stamp", "game_invite"
     const text = String(req.body.text || "").trim();
