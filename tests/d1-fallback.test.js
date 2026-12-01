@@ -279,10 +279,9 @@ function makeWorker() {
         rows.sort((a, b) => {
           let av = a.data[f];
           let bv = b.data[f];
-          if (body.orderBy.cast === "ts") {
-            av = av && av.__ts;
-            bv = bv && bv.__ts;
-          }
+          // Worker と同じく、{"__ts": ミリ秒} と素の数値の両方で並べる
+          if (av && av.__ts !== undefined) av = av.__ts;
+          if (bv && bv.__ts !== undefined) bv = bv.__ts;
           if (av === bv) return 0;
           const r = av > bv ? 1 : -1;
           return (body.orderBy.dir || "asc") === "desc" ? -r : r;
@@ -346,6 +345,7 @@ test("FieldValue（本物のTransformクラス）もサーバー時刻・配列�
   assert.ok(mirrored, "D1に入る");
   assert.strictEqual(typeof mirrored.data.createdAt.__ts, "number", "serverTimestampはミリ秒で保存される（{}にならない）");
   await d1.db.collection("chats").doc("c1").update({ readBy: FieldValue.arrayUnion("b") });
+  await d1.flushWrites();
   await d1.flushReadQueue();
   assert.deepStrictEqual(worker.docs.get("chats|c1").data.readBy, ["a", "b"], "arrayUnionもD1に反映される");
   assert.deepStrictEqual(rawDb.store.get("chats/c1").readBy, ["a", "b"], "Firestore側も同じ");
