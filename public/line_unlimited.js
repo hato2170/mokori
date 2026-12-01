@@ -511,8 +511,8 @@
       if (statusEl) statusEl.textContent = "呼び出し中… (マイク未許可・受信専用)";
     }
 
-    // WebRTC PeerConnection の初期化 (発信側)
-    setupWebRTC(chatId, true);
+    // WebRTC PeerConnection の初期化 (発信側・TURN の iceServers を取得してから作る)
+    await setupWebRTC(chatId, true);
 
     // サーバーへ通話開始を送信
     try {
@@ -568,18 +568,41 @@
     return remoteAudioElement;
   }
 
-  function setupWebRTC(chatId, isCaller) {
+  // ☎️ 通話用 ICE サーバー（TURN 付き）はサーバーの /api/calls/ice-servers から受け取る。
+  //    TURN の API キーはサーバー側にだけ置き、ここには出さない。
+  //    取得できないときは従来の公開 STUN 4系統で通話を続ける。
+  const FALLBACK_ICE_SERVERS = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+    { urls: "stun:stun2.l.google.com:19302" },
+    { urls: "stun:stun.services.mozilla.com" }
+  ];
+  let iceServersCache = { at: 0, value: null };
+  async function getIceServers() {
+    if (iceServersCache.value && Date.now() - iceServersCache.at < 5 * 60 * 1000) {
+      return iceServersCache.value;
+    }
+    try {
+      const res = await window.api("/api/calls/ice-servers");
+      const list = res && Array.isArray(res.iceServers) ? res.iceServers : null;
+      if (list && list.length) {
+        iceServersCache = { at: Date.now(), value: list };
+        return list;
+      }
+    } catch (e) {
+      console.warn("ICE servers fetch failed:", e && e.message);
+    }
+    return FALLBACK_ICE_SERVERS;
+  }
+
+  async function setupWebRTC(chatId, isCaller) {
     if (rtcPeerConnection) {
       try { rtcPeerConnection.close(); } catch(_) {}
     }
     try {
+      const iceServers = await getIceServers();
       const pc = new RTCPeerConnection({
-        iceServers: [
-          { urls: "stun:stun.l.google.com:19302" },
-          { urls: "stun:stun1.l.google.com:19302" },
-          { urls: "stun:stun2.l.google.com:19302" },
-          { urls: "stun:stun.services.mozilla.com" }
-        ],
+        iceServers,
         iceCandidatePoolSize: 4
       });
       rtcPeerConnection = pc;
@@ -793,7 +816,7 @@
 
     // 🔧 2026-12-01: 受ける側が RTCPeerConnection を作っていなかったため、
     //    発信側の offer に answer を返せず「つながらない」ままだった。
-    setupWebRTC(chatId, false);
+    await setupWebRTC(chatId, false);
 
     try {
       const res = await window.api(`/api/calls/${chatId}/join`, { method: "POST" });
