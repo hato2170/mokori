@@ -4259,6 +4259,7 @@ app.get("/api/music/fullfile", async (req, res) => {
     const info = src === "audius" ? await mod.audiusFile(id)
       : src === "bilibili" ? await mod.bilibiliFile(id)
       : src === "kugou" ? await mod.kugouFile(id)
+      : src === "kuwo" ? await mod.kuwoFile(id)
       : await mod.soundcloudFile(id);
     const size = info.size;
     res.setHeader("Accept-Ranges", "bytes");
