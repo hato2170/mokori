@@ -4256,7 +4256,9 @@ app.get("/api/music/fullfile", async (req, res) => {
   }
   try {
     const mod = require("./lib/music-full");
-    const info = src === "audius" ? await mod.audiusFile(id) : await mod.soundcloudFile(id);
+    const info = src === "audius" ? await mod.audiusFile(id)
+      : src === "bilibili" ? await mod.bilibiliFile(id)
+      : await mod.soundcloudFile(id);
     const size = info.size;
     res.setHeader("Accept-Ranges", "bytes");
     // 実ファイルの拡張子に合わせる（SoundCloudはprogressive配信だとmp3になる）

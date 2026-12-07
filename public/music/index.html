@@ -885,7 +885,7 @@
               await audio.play();
               if (requestId === playRequestId) {
                 document.getElementById("dockPlayBtn").textContent = "⏸";
-                const srcName = data.source === "audius" ? "Audius" : (data.source === "youtube" ? "YouTube" : "SoundCloud");
+                const srcName = data.source === "audius" ? "Audius" : (data.source === "youtube" ? "YouTube" : (data.source === "bilibili" ? "Bilibili" : "SoundCloud"));
                 document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺再生中（" + srcName + "）";
               }
             }
