@@ -956,14 +956,6 @@
       else playTrack(0);
     }
 
-    function seekAudio(e) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const pos = (e.clientX - rect.left) / rect.width;
-      if (audio.duration) {
-        audio.currentTime = pos * audio.duration;
-      }
-    }
-
     async function searchMusic() {
       const q = document.getElementById("musicSearchInput").value.trim();
       if (!q) return;
