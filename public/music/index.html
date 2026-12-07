@@ -528,6 +528,8 @@
       const state = e && e.data;
       if (state === 1) {
         ytMode = true;
+        // 30秒プレビューが鳴っていたら止める（YouTubeと二重に鳴らさない）
+        try { audio.pause(); } catch (_) {}
         document.getElementById("dockPlayBtn").textContent = "⏸";
         const t = currentPlaylist[currentIndex];
         if (t) document.getElementById("dockArtist").textContent = (t.artist || t.artistName || "") + " · 🎵 フル尺再生中（YouTube）";
@@ -617,9 +619,12 @@
       // iPhone/Safari は「タップの流れでない playVideo()」を止めることがある。
       // 鳴っていないときは30秒プレビューを鳴らしたまま「▶でフル尺へ」と出す。
       // （▶はタップなので、その中で playVideo すれば必ず鳴る）
-      await new Promise(r => setTimeout(r, 1200));
       let st = -1;
-      try { st = ytPlayer.getPlayerState(); } catch (_) {}
+      for (let i = 0; i < 6; i++) {
+        await new Promise(r => setTimeout(r, 500));
+        try { st = ytPlayer.getPlayerState(); } catch (_) {}
+        if (st === 1) break;
+      }
       if (st !== 1) {
         try { await audio.play(); } catch (_) {}
         document.getElementById("dockPlayBtn").textContent = "▶";
@@ -697,11 +702,13 @@
     });
 
     audio.addEventListener("play", () => {
+      if (ytMode) return;
       document.getElementById("dockPlayBtn").textContent = "⏸";
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
     });
 
     audio.addEventListener("pause", () => {
+      if (ytMode) return;
       document.getElementById("dockPlayBtn").textContent = "▶";
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
     });
