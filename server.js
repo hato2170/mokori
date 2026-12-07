@@ -4368,7 +4368,7 @@ app.get("/api/music/search", async (req, res) => {
       for (const a of originArtists.slice(0, 2)) {
         for (const t of canonTitles.slice(0, 2)) queries.push(a + " " + t);
       }
-      extra = await searchServerSources(queries, 8, { artistHints: originArtists });
+      extra = await searchServerSources(queries, 8, { artistHints: originArtists, titles: canonTitles });
     } catch (e) {
       console.warn("music search supplement failed:", String(e && e.message || e).slice(0, 120));
     }
