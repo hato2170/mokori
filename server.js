@@ -4396,7 +4396,12 @@ app.get("/api/music/search", async (req, res) => {
     // Apple Music に無い曲を取りこぼさないよう、先頭寄りに差し込む（iTunesの上位2件の次）
     if (serverItems.length) songs.splice(2, 0, ...serverItems);
 
-    return res.json({ ok: true, tracks: songs, results: songs });
+    return res.json({
+      ok: true,
+      tracks: songs,
+      results: songs,
+      ...(req.query.debug === "1" ? { debug: require("./lib/music-full").searchDebugInfo() } : {})
+    });
   } catch (err) {
     console.error("Music search error:", err);
     return res.status(500).json({ error: "音楽の取得に失敗しました。" });
