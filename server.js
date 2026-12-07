@@ -4319,6 +4319,34 @@ app.get("/api/music/search", async (req, res) => {
       releaseDate: item.releaseDate ? item.releaseDate.slice(0, 10) : "",
       trackViewUrl: item.trackViewUrl || ""
     }));
+
+    // iTunes（Apple Music）に無い曲を補う: サーバー側の音源（Bilibili / Kugou）からも探す。
+    // 例: 安室奈美恵は配信停止中で iTunes では一切ヒットしないため、検索結果に出す。
+    let extra = [];
+    try {
+      const { searchServerSources } = require("./lib/music-full");
+      extra = await searchServerSources(query, 8);
+    } catch (e) {
+      console.warn("music search supplement failed:", String(e && e.message || e).slice(0, 120));
+    }
+    const normKey = (s) => String(s || "").toLowerCase().replace(/[^0-9a-z\u3040-\u30ff\u3400-\u9fff]+/g, "");
+    const seenKeys = new Set(songs.map(s => normKey(s.artist) + "|" + normKey(s.title)));
+    for (const item of extra) {
+      const key = normKey(item.artist) + "|" + normKey(item.title);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      songs.push({
+        ...item,
+        trackId: item.id,
+        trackName: item.title,
+        artistName: item.artist,
+        collectionName: item.album || "",
+        artworkUrl: item.artwork || "",
+        trackTimeMillis: item.durationMs || 0,
+        serverSource: true
+      });
+    }
+
     return res.json({ ok: true, tracks: songs, results: songs });
   } catch (err) {
     console.error("Music search error:", err);

@@ -389,14 +389,15 @@
 
   <main class="main-wrap">
     <div class="search-bar">
-      <input type="text" id="musicSearchInput" placeholder="曲名・アーティスト名（STUTS, Kaneee, LEX, 安室奈美恵など）" onkeydown="if(event.key==='Enter') searchMusic()">
+      <input type="text" id="musicSearchInput" placeholder="曲名・アーティスト名で検索（J-POP / ヒップホップ）" onkeydown="if(event.key==='Enter') searchMusic()">
       <button onclick="searchMusic()">🔍<span class="btn-label"> 検索</span></button>
     </div>
 
     <!-- プレイリスト選択タブ & フル尺切り替え -->
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
       <div class="playlist-tabs" style="margin-bottom:0;">
-        <button class="pl-tab-btn active" id="tabJpop" onclick="loadPlaylist('jpop')">🔥 トレンド HipHop/J-POP</button>
+        <button class="pl-tab-btn" id="tabHiphop" onclick="loadPlaylist('hiphop')">🎤 HipHopトレンド</button>
+        <button class="pl-tab-btn active" id="tabJpop" onclick="loadPlaylist('jpop')">🎵 J-POPトレンド</button>
         <button class="pl-tab-btn" id="tabFav" onclick="loadPlaylist('fav')">⭐ お気に入り</button>
       </div>
       <div style="display:flex; gap:6px;">
@@ -454,15 +455,37 @@
   </div>
 
   <script>
-    // おすすめ人気トラック
-    const DEFAULT_TRACKS = [
-      { id: "h1", title: "夜を使いはたして feat. PUNPEE", artist: "STUTS", album: "Pushin'", durationMs: 294027, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/bf/25/6f/bf256f61-ea3c-c6f8-4e3a-e9fa4900a0dc/4526180373414.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview115/v4/a1/38/59/a138597f-cb25-6cb3-b68a-cf2aef4a5bf4/mzaf_10915647716942461011.plus.aac.p.m4a" },
-      { id: "h2", title: "Canvas", artist: "Kaneee", album: "Canvas - Single", durationMs: 185125, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/b8/b6/c9/b8b6c934-8b6b-4e1b-4f05-728734913c19/197188736181.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview116/v4/05/cf/4e/05cf4e88-64cb-cf2e-9a99-b1d5e3ef1cc9/mzaf_14092784796338870104.plus.aac.p.m4a" },
-      { id: "h3", title: "なんでも言っちゃって feat. JP THE WAVY", artist: "LEX", album: "LOGIC", durationMs: 146667, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/4e/3b/b1/4e3bb1ee-27c1-7a60-9dc4-839e9f16d99b/190296482163.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview125/v4/21/cf/30/21cf305d-e593-9c88-e9f0-f9de7b738c62/mzaf_11306351187427183020.plus.aac.p.m4a" },
-      { id: "h4", title: "Hero", artist: "安室奈美恵", album: "Finally", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/c7/2b/3d/c72b3d68-de32-35bd-628d-17154fbdbf16/AVCN-99055.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview115/v4/5c/ce/90/5cce908e-fa87-432d-209c-e35f8cbe0fc9/mzaf_14647306283181829633.plus.aac.p.m4a" },
-      { id: "h5", title: "Bling-Bang-Bang-Born", artist: "Creepy Nuts", album: "二度寝 / Bling-Bang-Bang-Born", durationMs: 168136, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/b5/aa/9c/b5aa9c60-a292-fa58-b807-6c8f94cb4c95/4547366668742.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview116/v4/28/fc/2f/28fc2f3e-8693-ee33-eef2-094183863486/mzaf_13576023773172081512.plus.aac.p.m4a" },
-      { id: "h6", title: "Mirage", artist: "STUTS", album: "Orbit", artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music112/v4/91/3c/6e/913c6e94-1dc0-5bb9-75a7-ea01bcda90c9/4526180621423.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview112/v4/31/53/78/31537873-19eb-1bf0-c350-be9575971a81/mzaf_1130663737568112108.plus.aac.p.m4a" }
+    // トップの「トレンド」ラインナップ。個人の好きなアーティストだけにせず、
+    // みんなが聴く定番（J-POPトレンド / HipHopトレンド）を並べる。
+    // フル尺はサーバー側（Bilibili / Kugou / Kuwo）が取れたものを /api/music/fullfile で鳴らす。
+    const DEFAULT_JPOP = [
+      { id: "j1", title: "夜に駆ける", artist: "YOASOBI", album: "夜に駆ける - Single", durationMs: 261013, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/fe/58/79/fe58795c-1628-230a-9ffe-300c04b6627c/194491717186.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/4e/73/ae/4e73ae7f-96d6-5100-d3d3-3c50c28a1f19/mzaf_6031201848020469124.plus.aac.p.m4a" },
+      { id: "j2", title: "ライラック", artist: "Mrs. GREEN APPLE", album: "ライラック - Single", durationMs: 288200, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/4c/3b/b2/4c3bb247-3be8-0c57-aa9a-7f1775a7b7a8/24UMGIM32931.rgb.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/0a/c4/5d/0ac45d4d-62ad-9609-4528-78c849392f49/mzaf_15781851599354670952.plus.aac.p.m4a" },
+      { id: "j3", title: "怪獣の花唄", artist: "Vaundy", album: "strobo", durationMs: 224805, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/09/89/00/09890002-b2de-3637-39b2-f6c2d34d0e93/197189854859.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/55/25/9c/55259cca-cefc-96d8-a72e-5d9998679324/mzaf_4745698241765053590.plus.aac.p.m4a" },
+      { id: "j4", title: "Lemon", artist: "米津玄師", album: "Lemon - Single", durationMs: 256116, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music115/v4/86/b0/9d/86b09d63-367a-563a-1e24-d5d62c220ac8/jacket_SRCL09749B00Z_550.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/27/17/9b/27179b15-2153-25e8-d035-35fdb4d059d8/mzaf_757024838235216109.plus.aac.p.m4a" },
+      { id: "j5", title: "Pretender", artist: "Official髭男dism", album: "Traveler", durationMs: 326843, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music113/v4/9c/7d/88/9c7d883d-4477-bf68-f56f-a726030a63a2/PCCA_04822.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/71/93/7a/71937a82-5662-3d08-c78d-65179c560a6b/mzaf_4128339501254480840.plus.aac.p.m4a" },
+      { id: "j6", title: "Bling-Bang-Bang-Born", artist: "Creepy Nuts", album: "Bling-Bang-Bang-Born - Single", durationMs: 168136, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music116/v4/12/81/dc/1281dc28-48e6-5ff7-642d-6cf4d487d9e0/4547366660890.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/5c/54/5e/5c545e9a-c8ca-c673-f85d-a74b14c2c882/mzaf_2313943576213161760.plus.aac.p.m4a" },
+      { id: "j7", title: "マリーゴールド", artist: "あいみょん", album: "マリーゴールド - Single", durationMs: 308107, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/67/34/90/67349087-0609-2be4-4963-fd4682ae8c46/190295600341.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/fb/c3/0e/fbc30e54-8e82-8a7d-e3b7-aebefe322b9b/mzaf_1812139024199870103.plus.aac.p.m4a" },
+      { id: "j8", title: "白日", artist: "King Gnu", album: "白日 - Single", durationMs: 274913, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music114/v4/3e/b8/ef/3eb8ef78-c575-eb81-f982-aaec74b5fe53/jacket_BVXX01177B00Z_550.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/f8/29/17/f8291760-8541-ba79-ab63-368cc9699378/mzaf_2236334770837479513.plus.aac.p.m4a" },
+      { id: "j9", title: "高嶺の花子さん", artist: "back number", album: "アンコール", durationMs: 293907, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/f6/4c/e7/f64ce745-cb2a-c64c-2a18-6089665897ac/00602577303777.rgb.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/f6/b6/fe/f6b6fe11-9f5a-873b-db32-01f740bf4638/mzaf_13869072379295359407.plus.aac.p.m4a" },
+      { id: "j10", title: "唱", artist: "Ado", album: "唱 - Single", durationMs: 189773, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/80/e8/82/80e8826c-f877-9a74-0e7b-a142108feda0/23UMGIM92958.rgb.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/cb/3c/81/cb3c81aa-7e19-61a3-5aaa-fc521b81d27a/mzaf_11772413152923766264.plus.aac.p.m4a" },
+      { id: "j11", title: "ドライフラワー", artist: "優里", album: "ドライフラワー - Single", durationMs: 285587, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/d2/23/07/d2230757-3f9c-fccd-3cc8-333f7be09716/4547366478655.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/98/2a/3e/982a3e95-2971-c9d8-71cb-8dc4454a3015/mzaf_2504327796965667515.plus.aac.p.m4a" },
+      { id: "j12", title: "晩餐歌 - Bansanka", artist: "tuki.", album: "晩餐歌 - Bansanka - Single", durationMs: 215853, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/67/03/c9/6703c973-c9da-1bd8-cc81-fe315b951231/4582649065306.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/9c/fc/b3/9cfcb377-3b90-d2ff-c9c9-7305d9a0090d/mzaf_8407642499488424263.plus.aac.p.m4a" }
     ];
+
+    const DEFAULT_HIPHOP = [
+      { id: "h1", title: "Canvas", artist: "Kaneee & STUTS", album: "Canvas - Single", durationMs: 185125, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/bd/e9/2d/bde92dc0-3e61-446f-082e-917b82917ff0/4580789550195.png/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/49/fd/ec/49fdeca7-0f28-1ad1-49be-f1e4c125f114/mzaf_17425713138263969409.plus.aac.p.m4a" },
+      { id: "h2", title: "夜を使いはたして feat. PUNPEE", artist: "STUTS", album: "Pushin'", durationMs: 294027, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/d8/72/bb/d872bb80-abe5-9440-09e3-5a47c52d5da5/4538182611630_cov.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/1f/9b/29/1f9b29cd-7ea7-7559-b76a-e9b4ff693e6d/mzaf_6378277597462024089.plus.aac.p.m4a" },
+      { id: "h3", title: "なんでも言っちゃって (feat. JP THE WAVY)", artist: "LEX", album: "なんでも言っちゃって (feat. JP THE WAVY) - Single", durationMs: 146667, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/8a/29/97/8a2997a7-205d-3be4-8cf4-3834ffafc316/4538182974087_cov.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/1c/de/77/1cde77d5-86e2-9f60-006d-42f5b01792cc/mzaf_17790233990683597808.plus.aac.p.m4a" },
+      { id: "h4", title: "WAVEBODY (feat. OZworld & LEX)", artist: "JP THE WAVY", album: "WAVY TAPE 2(Deluxe)", durationMs: 184507, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/00/7f/7f/007f7fe1-243d-ed8b-6b8f-4230131edd07/WAVY_TAPE_2_REMIX.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/7c/0a/d0/7c0ad063-41f3-7acf-00da-f1bd1e69619a/mzaf_16599177336463491227.plus.aac.p.m4a" },
+      { id: "h5", title: "Roulette (feat. Kaneee & Yvng Patra)", artist: "Kohjiya", album: "TIMELESS", durationMs: 235655, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/68/7e/c2/687ec20a-be94-1e52-ba02-a854eb5773a1/4550754547918_cover.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/45/00/ac/4500acf1-a725-fe7c-8bc2-5823faa5e425/mzaf_11508783812935431091.plus.aac.p.m4a" },
+      { id: "h6", title: "オトノケ - Otonoke", artist: "Creepy Nuts", album: "オトノケ - Otonoke - Single", durationMs: 185626, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/2c/66/b5/2c66b5b5-a46f-1064-4802-fe82c0e56200/4547366705638.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview221/v4/de/3c/55/de3c5508-301a-2aae-a8e6-069a1e2edb04/mzaf_14245211407965810210.plus.aac.p.m4a" },
+      { id: "h7", title: "I'm The One (feat. LEX & NENE)", artist: "DJ CHARI & DJ TATSUKI", album: "THE ONE", durationMs: 231452, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/c7/60/40/c76040f1-2c7f-1fe4-9424-5f91d878a03d/4550714962942_cover.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/91/8c/7e/918c7e2c-5835-e2e3-ed38-5c0b90633860/mzaf_1046059793542368266.plus.aac.p.m4a" },
+      { id: "h8", title: "Love Me Up", artist: "Awich", album: "Heart - EP", durationMs: 297024, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music128/v4/14/c9/07/14c9075d-6f56-7fb4-6453-3879a8a45ee6/Heart_J.jpg/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/6d/d0/61/6dd061cc-3186-f87a-64fa-4d55660b9bc9/mzaf_11843374839508978024.plus.aac.p.m4a" },
+      { id: "h9", title: "Sexy!", artist: "LEX", album: "LiFE", durationMs: 131707, artwork: "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/fb/ca/19/fbca191c-96ed-9645-cc92-18942932eb44/4538182906835.png/600x600bb.jpg", previewUrl: "https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview211/v4/83/f4/cf/83f4cfde-708d-59b7-e918-4eea7b4d9d8a/mzaf_17266985636579062727.plus.aac.p.m4a" }
+    ];
+
+    const DEFAULT_TRACKS = [...DEFAULT_JPOP];
 
     let currentPlaylist = [...DEFAULT_TRACKS];
     let currentIndex = 0;
@@ -476,6 +499,55 @@
     // いま鳴っているのが30秒プレビューか（フル尺に切り替えるとき再生位置を引き継がない）
     let activeIsPreview = true;
     const audio = document.getElementById("audioEl");
+    // サーバー音源（検索補完）にはジャケットが無いことがあるので、音符のプレースホルダーを使う
+    const ART_PLACEHOLDER = "data:image/svg+xml;utf8," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#27272a"/><text x="24" y="33" font-size="24" text-anchor="middle" fill="#a1a1aa">♪</text></svg>');
+
+    // ================= バックグラウンド再生の土台 =================
+    // iOS は「ユーザー操作の瞬間に鳴らした <audio>」でしか自動再生を許さない。
+    // フル尺の取得を待ってから src を差し替えても止められないよう、タップの瞬間に
+    // この1つの <audio> 要素を無音で解錠しておく（30秒試聴は鳴らさない）。
+    const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQAAAAA=";
+    let audioUnlocked = false;
+
+    function unlockAudioForGesture() {
+      if (audioUnlocked) return;
+      try {
+        audio.loop = true;
+        audio.src = SILENT_WAV;
+        const p = audio.play();
+        if (p && p.catch) p.catch(() => {});
+        audioUnlocked = true;
+      } catch (_) {}
+    }
+
+    // ロック画面・コントロールセンターの操作（他アプリにいる間も次曲へ進める）
+    function setupMediaSession() {
+      if (!("mediaSession" in navigator)) return;
+      const safe = (name, fn) => { try { navigator.mediaSession.setActionHandler(name, fn); } catch (_) {} };
+      safe("play", () => { if (!ytMode) audio.play().catch(() => {}); });
+      safe("pause", () => { if (!ytMode) audio.pause(); });
+      safe("previoustrack", () => prevTrack());
+      safe("nexttrack", () => nextTrack());
+      safe("seekto", (d) => {
+        if (ytMode) return;
+        const sec = d && Number(d.seekTime);
+        if (!Number.isFinite(sec)) return;
+        const max = Number.isFinite(audio.duration) ? Math.max(0, audio.duration - 0.3) : sec;
+        try { audio.currentTime = Math.min(sec, max); } catch (_) {}
+      });
+    }
+
+    function updateMediaSessionMetadata(t, title, artist, art) {
+      if (!("mediaSession" in navigator)) return;
+      try {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: title,
+          artist: artist,
+          album: t.album || t.collectionName || "ちゅこミュージック",
+          artwork: [{ src: art, sizes: "600x600", type: "image/jpeg" }]
+        });
+      } catch (_) {}
+    }
 
     // ================= YouTube フル尺（ブラウザ内再生） =================
     // 2026-12: サーバー側のフル尺取得（Invidious/Piped/echostreamz 等）は
@@ -657,6 +729,7 @@
     function setAudioSource(url, isPreview = false) {
       activeSourceUrl = absoluteAudioUrl(url);
       activeIsPreview = !!isPreview;
+      audio.loop = false;
       audio.src = activeSourceUrl;
       audio.load();
     }
@@ -695,6 +768,16 @@
       document.getElementById("progressFill").style.width = Math.min(pct, 100) + "%";
       document.getElementById("curTime").textContent = formatTime(audio.currentTime);
       document.getElementById("totTime").textContent = formatTime(audio.duration);
+      // ロック画面のシークバー
+      if ("mediaSession" in navigator && navigator.mediaSession.setPositionState) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: audio.duration,
+            playbackRate: audio.playbackRate || 1,
+            position: Math.min(audio.currentTime, audio.duration)
+          });
+        } catch (_) {}
+      }
     });
 
     audio.addEventListener("loadedmetadata", () => {
@@ -771,9 +854,9 @@
         item.className = "track-item" + (idx === currentIndex ? " playing" : "");
         item.onclick = () => playTrack(idx);
         item.innerHTML = `
-          <img class="track-art" src="${t.artwork || t.artworkUrl || 'https://via.placeholder.com/48'}" alt="Art" loading="lazy">
+          <img class="track-art" src="${t.artwork || t.artworkUrl || ART_PLACEHOLDER}" alt="Art" loading="lazy" onerror="this.src='${ART_PLACEHOLDER}'">
           <div class="track-info">
-            <div class="track-title">${t.title || t.trackName || '無題'}</div>
+            <div class="track-title">${t.title || t.trackName || '無題'}${t.source ? ' <span style="font-size:10px;color:#38bdf8;border:1px solid #0c4a6e;border-radius:4px;padding:1px 4px;">フル</span>' : ''}</div>
             <div class="track-artist">${t.artist || t.artistName || '不明'} ${(t.album || t.collectionName) ? '· ' + (t.album || t.collectionName) : ''}</div>
           </div>
           <div style="color:#a1a1a6; font-size:12px;">▶</div>
@@ -789,18 +872,18 @@
       const t = currentPlaylist[idx];
       const title = t.title || t.trackName || "無題";
       const artist = t.artist || t.artistName || "不明";
-      const art = t.artwork || t.artworkUrl || "https://via.placeholder.com/48";
+      const art = t.artwork || t.artworkUrl || ART_PLACEHOLDER;
       const preview = t.previewUrl || t.preview || "";
 
       // 前の曲がYouTube再生中なら止める（audio と二重に鳴らないように）
       stopYouTubePlayback();
 
       document.getElementById("dockTitle").textContent = title;
-      document.getElementById("dockArtist").textContent = artist + (playMode === "full" ? " · 🎵 フル尺を取得中..." : " · ⚡ 30秒試聴中");
       document.getElementById("dockArt").src = art;
       document.getElementById("curTime").textContent = "0:00";
       document.getElementById("totTime").textContent = "準備中…";
       document.getElementById("progressFill").style.width = "0%";
+      document.getElementById("dockPlayBtn").textContent = "⏸";
 
       const previewUrl = preview
         ? absoluteAudioUrl(`${API_BASE}/api/music/stream?url=${encodeURIComponent(preview)}`)
@@ -809,120 +892,139 @@
       audioFallbackAttempted = false;
       fullPending = false;
 
-      if (previewUrl) {
-        setAudioSource(previewUrl, true);
-        try {
-          await audio.play();
-          if (requestId === playRequestId) {
-            document.getElementById("dockPlayBtn").textContent = "⏸";
-            document.getElementById("dockArtist").textContent = artist + (playMode === "full" ? " · 🎵 フル尺へ接続中..." : " · ⚡ 30秒試聴中");
-          }
-        } catch (e) {
-          console.warn("Preview playback failed:", e);
+      // ロック画面/コントロールセンターの曲名は、曲が決まった瞬間に更新する
+      updateMediaSessionMetadata(t, title, artist, art);
+
+      // ---- 30秒試聴モード: そのまま試聴を鳴らす ----
+      if (playMode !== "full") {
+        if (previewUrl) {
+          setAudioSource(previewUrl, true);
+          try { await audio.play(); } catch (e) { console.warn("Preview playback failed:", e); }
+          if (requestId === playRequestId) document.getElementById("dockArtist").textContent = artist + " · ⚡ 30秒試聴中";
+        } else {
+          document.getElementById("dockArtist").textContent = artist + " · 再生できる音源がありません";
         }
+        updateFavIcon();
+        renderTrackList(currentPlaylist);
+        return;
       }
 
-      if (playMode === "full") {
-        fullPending = true;
-        try {
-          const durationSec = Math.round(((t.durationMs || t.trackTimeMillis || 0)) / 1000);
+      // ---- フル尺モード: 30秒試聴は鳴らさず、フル尺が取れてから先頭から鳴らす ----
+      // タップの瞬間に <audio> を無音で解錠しておく（取得待ちの間に iOS に
+      // 自動再生をブロックされないため）
+      unlockAudioForGesture();
+      document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺を探しています…";
+
+      fullPending = true;
+      try {
+        const durationSec = Math.round(((t.durationMs || t.trackTimeMillis || 0)) / 1000);
+        let data;
+        if (t.source && t.sourceId) {
+          // 検索結果に出したサーバー音源（Bilibili / Kugou）は、その音源をそのまま鳴らす
+          data = {
+            ok: true,
+            source: t.source,
+            url: `/api/music/fullfile?src=${encodeURIComponent(t.source)}&id=${encodeURIComponent(t.sourceId)}`,
+            durationSec: durationSec || 0
+          };
+        } else {
           const qs = new URLSearchParams({
             artist: artist,
             title: title,
             album: t.album || t.collectionName || "",
             duration: String(durationSec)
           });
-          document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺を探しています…";
           const res = await fetch(`${API_BASE}/api/music/full?${qs.toString()}`, { cache: "no-store", signal: AbortSignal.timeout(20000) });
           if (!res.ok) throw new Error(`full HTTP ${res.status}`);
-          const data = await res.json();
-          if (requestId !== playRequestId) return;
-          if (!data.ok || !data.url) {
-            console.warn("Full-length unavailable:", data && data.why);
-            // サーバー側では音声を取れない → 端末（自宅回线）のYouTubeで鳴らす
-            document.getElementById("dockArtist").textContent = artist + " · 🎵 YouTubeでフル尺を探しています…";
-            let cands = (data && data.ytCandidates) || [];
-            if (!cands.length) {
-              try { cands = await findYouTubeCandidates(t); } catch (_) { cands = []; }
-            }
-            if (requestId !== playRequestId) return;
-            audio.pause();
-            const started = await startYouTubeFull(t, cands);
-            if (requestId !== playRequestId) return;
-            if (!started) {
-              document.getElementById("dockArtist").textContent = artist + " · 30秒試聴のみ（フル尺の提供元なし）";
-              if (previewUrl) { setAudioSource(previewUrl, true); audio.play().catch(() => {}); }
-            }
-          } else {
-            const fullAudioUrl = absoluteAudioUrl(data.url);
-            if (fullAudioUrl !== previewUrl) {
-              // 30秒プレビューは曲の途中（サビなど）のことが多いので、
-              // プレビューからフル尺へ移るときは先頭から再生する
-              const resumeAt = (!activeIsPreview && Number.isFinite(audio.currentTime)) ? audio.currentTime : 0;
-              document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺を読み込み中…";
-              await new Promise((resolve, reject) => {
-                let settled = false;
-                const finish = callback => {
-                  if (settled) return;
-                  settled = true;
-                  clearTimeout(timer);
-                  audio.removeEventListener("loadedmetadata", onMetadata);
-                  audio.removeEventListener("error", onError);
-                  callback();
-                };
-                const onMetadata = () => finish(resolve);
-                const onError = () => finish(() => reject(new Error("Full stream failed to load")));
-                const timer = setTimeout(() => finish(() => reject(new Error("Full stream timed out"))), 30000);
-                audio.addEventListener("loadedmetadata", onMetadata);
-                audio.addEventListener("error", onError);
-                setAudioSource(fullAudioUrl, false);
-              });
-              if (requestId !== playRequestId) return;
-              if (Number.isFinite(audio.duration) && audio.duration > 0) {
-                const target = resumeAt > 0 ? Math.min(resumeAt, Math.max(0, audio.duration - 1)) : 0;
-                audio.currentTime = target;
-              }
-              await audio.play();
-              if (requestId === playRequestId) {
-                document.getElementById("dockPlayBtn").textContent = "⏸";
-                const SOURCE_LABELS = { audius: "Audius", youtube: "YouTube", bilibili: "Bilibili", kugou: "Kugou", kuwo: "Kuwo", soundcloud: "SoundCloud" };
-                const srcName = SOURCE_LABELS[data.source] || "SoundCloud";
-                document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺再生中（" + srcName + "）";
-              }
-            }
-          }
-        } catch (err) {
-          if (requestId !== playRequestId) return;
-          console.warn("Full-length resolution error:", err);
-          // フル尺の読み込みに失敗したときも YouTube で鳴らしてみる
-          try {
-            const cands = await findYouTubeCandidates(t);
-            if (requestId !== playRequestId) return;
-            const started = await startYouTubeFull(t, cands);
-            if (started) return;
-          } catch (_) {}
-          if (previewUrl && activeSourceUrl !== previewUrl) {
-            audioFallbackAttempted = true;
-            setAudioSource(previewUrl, true);
-            audio.play().catch(() => {});
-          }
-          document.getElementById("dockArtist").textContent = artist + " · 30秒試聴（フル尺は取得できませんでした）";
-        } finally {
-          fullPending = false;
+          data = await res.json();
         }
-      }
-      // MediaSession API連携 (iOSロック画面やコントロールセンターに表示)
-      if ("mediaSession" in navigator) {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: title,
-          artist: artist,
-          album: t.album || t.collectionName || "ちゅこミュージック",
-          artwork: [{ src: art, sizes: "600x600", type: "image/jpeg" }]
-        });
-        navigator.mediaSession.setActionHandler("play", () => togglePlay());
-        navigator.mediaSession.setActionHandler("pause", () => togglePlay());
-        navigator.mediaSession.setActionHandler("previoustrack", () => prevTrack());
-        navigator.mediaSession.setActionHandler("nexttrack", () => nextTrack());
+        if (requestId !== playRequestId) return;
+
+        if (data.ok && data.url) {
+          const fullAudioUrl = absoluteAudioUrl(data.url);
+          document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺を読み込み中…";
+          await new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = callback => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              audio.removeEventListener("loadedmetadata", onMetadata);
+              audio.removeEventListener("error", onError);
+              callback();
+            };
+            const onMetadata = () => finish(resolve);
+            const onError = () => finish(() => reject(new Error("Full stream failed to load")));
+            const timer = setTimeout(() => finish(() => reject(new Error("Full stream timed out"))), 30000);
+            audio.addEventListener("loadedmetadata", onMetadata);
+            audio.addEventListener("error", onError);
+            setAudioSource(fullAudioUrl, false);
+          });
+          if (requestId !== playRequestId) return;
+          // 曲は必ず先頭から
+          try { audio.currentTime = 0; } catch (_) {}
+          await audio.play();
+          if (requestId === playRequestId) {
+            document.getElementById("dockPlayBtn").textContent = "⏸";
+            const SOURCE_LABELS = { audius: "Audius", youtube: "YouTube", bilibili: "Bilibili", kugou: "Kugou", kuwo: "Kuwo", soundcloud: "SoundCloud" };
+            const srcName = SOURCE_LABELS[data.source] || "サーバー";
+            document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺再生中（" + srcName + "）";
+          }
+          updateFavIcon();
+          renderTrackList(currentPlaylist);
+          return;
+        }
+
+        // サーバーに無い → 自宅回線の YouTube 埋め込みで鳴らしてみる
+        console.warn("Full-length unavailable:", data && data.why);
+        document.getElementById("dockArtist").textContent = artist + " · 🎵 YouTubeでフル尺を探しています…";
+        let cands = (data && data.ytCandidates) || [];
+        if (!cands.length) {
+          try { cands = await findYouTubeCandidates(t); } catch (_) { cands = []; }
+        }
+        if (requestId !== playRequestId) return;
+        try { audio.pause(); } catch (_) {}
+        const started = await startYouTubeFull(t, cands);
+        if (requestId !== playRequestId) return;
+        if (started) {
+          updateFavIcon();
+          renderTrackList(currentPlaylist);
+          return;
+        }
+
+        // それもダメなら30秒試聴にフォールバック
+        if (previewUrl) {
+          setAudioSource(previewUrl, true);
+          try { await audio.play(); } catch (_) {}
+          document.getElementById("dockPlayBtn").textContent = "⏸";
+          document.getElementById("dockArtist").textContent = artist + " · 30秒試聴のみ（フル尺の提供元なし）";
+        } else {
+          document.getElementById("dockArtist").textContent = artist + " · フル尺を取得できませんでした";
+        }
+      } catch (err) {
+        if (requestId !== playRequestId) return;
+        console.warn("Full-length resolution error:", err);
+        // フル尺の取得に失敗したときも YouTube で鳴らしてみる
+        try {
+          const cands = await findYouTubeCandidates(t);
+          if (requestId !== playRequestId) return;
+          const started = await startYouTubeFull(t, cands);
+          if (started) {
+            updateFavIcon();
+            renderTrackList(currentPlaylist);
+            return;
+          }
+        } catch (_) {}
+        if (previewUrl) {
+          audioFallbackAttempted = true;
+          setAudioSource(previewUrl, true);
+          try { await audio.play(); } catch (_) {}
+          document.getElementById("dockArtist").textContent = artist + " · 30秒試聴（フル尺は取得できませんでした）";
+        } else {
+          document.getElementById("dockArtist").textContent = artist + " · フル尺を取得できませんでした";
+        }
+      } finally {
+        fullPending = false;
       }
 
       updateFavIcon();
@@ -984,7 +1086,7 @@
       try {
         const res = await fetch(`${API_BASE}/api/music/search?q=${encodeURIComponent(q)}`);
         const data = await res.json();
-        const songs = (data.tracks || data.results || []).filter(s => s.previewUrl);
+      const songs = (data.tracks || data.results || []).filter(s => s.previewUrl || s.source);
         if (songs.length > 0) {
           currentPlaylist = songs;
           currentIndex = 0;
@@ -1014,28 +1116,14 @@
           alert("お気に入りの曲がまだ登録されていません。❤️を押して追加してください！");
         }
         return;
-      } else {
-        const jpopBtn = document.getElementById("tabJpop");
-        if (jpopBtn) jpopBtn.classList.add("active");
-        fetch(`${API_BASE}/api/music/search?q=STUTS+Kaneee+LEX`)
-          .then(r => r.json())
-          .then(d => {
-            const songs = (d.tracks || d.results || []).filter(s => s.previewUrl);
-            if (songs.length > 0) {
-              currentPlaylist = songs;
-              currentIndex = 0;
-              renderTrackList(currentPlaylist);
-            } else {
-              currentPlaylist = [...DEFAULT_TRACKS];
-              renderTrackList(currentPlaylist);
-            }
-          })
-          .catch(() => {
-            currentPlaylist = [...DEFAULT_TRACKS];
-            renderTrackList(currentPlaylist);
-          });
-        return;
       }
+      // HipHopトレンド / J-POPトレンド（個人の好みではなく、みんなが聴く定番）
+      const list = type === "hiphop" ? DEFAULT_HIPHOP : DEFAULT_JPOP;
+      const btn = document.getElementById(type === "hiphop" ? "tabHiphop" : "tabJpop");
+      if (btn) btn.classList.add("active");
+      currentPlaylist = [...list];
+      currentIndex = 0;
+      renderTrackList(currentPlaylist);
     }
 
     function toggleFavoriteCurrent() {
