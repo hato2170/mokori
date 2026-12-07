@@ -613,6 +613,18 @@
       ytPending = false;
       if (ytProgressTimer) clearInterval(ytProgressTimer);
       ytProgressTimer = setInterval(ytProgressTick, 500);
+
+      // iPhone/Safari は「タップの流れでない playVideo()」を止めることがある。
+      // 鳴っていないときは30秒プレビューを鳴らしたまま「▶でフル尺へ」と出す。
+      // （▶はタップなので、その中で playVideo すれば必ず鳴る）
+      await new Promise(r => setTimeout(r, 1200));
+      let st = -1;
+      try { st = ytPlayer.getPlayerState(); } catch (_) {}
+      if (st !== 1) {
+        try { await audio.play(); } catch (_) {}
+        document.getElementById("dockPlayBtn").textContent = "▶";
+        document.getElementById("dockArtist").textContent = (t.artist || t.artistName || "") + " · 30秒試聴中 · ▶でフル尺へ（YouTube）";
+      }
       return true;
     }
 
@@ -927,6 +939,8 @@
           try { ytPlayer.pauseVideo(); } catch (_) {}
           document.getElementById("dockPlayBtn").textContent = "▶";
         } else {
+          // プレビューが鳴っていたら止めてからフル尺を鳴らす（二重に鳴らさない）
+          try { audio.pause(); } catch (_) {}
           try { ytPlayer.playVideo(); } catch (_) {}
           document.getElementById("dockPlayBtn").textContent = "⏸";
         }
