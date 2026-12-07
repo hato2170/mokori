@@ -4331,11 +4331,12 @@ app.get("/api/music/search", async (req, res) => {
     }
     const normKey = (s) => String(s || "").toLowerCase().replace(/[^0-9a-z\u3040-\u30ff\u3400-\u9fff]+/g, "");
     const seenKeys = new Set(songs.map(s => normKey(s.artist) + "|" + normKey(s.title)));
+    const serverItems = [];
     for (const item of extra) {
       const key = normKey(item.artist) + "|" + normKey(item.title);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
-      songs.push({
+      serverItems.push({
         ...item,
         trackId: item.id,
         trackName: item.title,
@@ -4346,6 +4347,8 @@ app.get("/api/music/search", async (req, res) => {
         serverSource: true
       });
     }
+    // Apple Music に無い曲を取りこぼさないよう、先頭寄りに差し込む（iTunesの上位2件の次）
+    if (serverItems.length) songs.splice(2, 0, ...serverItems);
 
     return res.json({ ok: true, tracks: songs, results: songs });
   } catch (err) {
