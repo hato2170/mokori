@@ -4216,6 +4216,25 @@ app.get("/api/music/full", async (req, res) => {
   }
 });
 
+// YouTube の候補動画を返す（画面側の埋め込みプレーヤー用）
+// サーバー側で音声ストリームを取れない（データセンターIPのYouTube遮断）ため、
+// 「どの動画を鳴らすか」だけをサーバーで決めて、再生は端末のブラウザで行う。
+app.get("/api/music/ytsearch", async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const { ytFind } = require("./lib/music-full");
+    const out = await ytFind({
+      artist: req.query.artist,
+      title: req.query.title,
+      durationSec: Number(req.query.duration || 0) || 0
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(500).json({ ok: false, why: String(err && err.message || err).slice(0, 150) });
+  }
+});
+
 // フル尺実体の中継（Range対応・iOS/iPad Safariがシークできるように）
 app.get("/api/music/fullfile", async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -8374,16 +8393,17 @@ async function tryLatestVersionMuxed(host, videoId) {
     const resp = await fetch(target, {
       headers: {
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15",
-        Range: "bytes=0-1"
+        Range: "bytes=0-4095"
       },
-      signal: AbortSignal.timeout(5000)
+      signal: AbortSignal.timeout(8000)
     });
     if (!resp.ok) return "";
     const ct = String(resp.headers.get("content-type") || "");
     if (!ct.includes("video/mp4")) return "";
     const buf = Buffer.from(await resp.arrayBuffer());
     // 先頭が ftyp で始まっていなければ動画ではない
-    if (buf.length < 12 || !buf.slice(4, 8).toString("latin1").includes("ftyp")) return "";
+    // （以前は bytes=0-1 で 2バイトしか取らず、ftyp 判定が絶対に通らなかった）
+    if (buf.length < 12 || !buf.subarray(4, 8).toString("latin1").includes("ftyp")) return "";
     // リダイレクト後の実URL（/companion/videoplayback?...）を中継対象にする
     return resp.url || target;
   } catch (_) {

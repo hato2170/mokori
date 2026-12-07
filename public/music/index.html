@@ -353,6 +353,22 @@
         padding: 2px 4px 0 !important;
       }
     }
+    /* YouTube フル尺プレーヤー（画面には出さず、下の再生バーで操作する） */
+    #ytFullWrap {
+      position: fixed;
+      right: 10px;
+      bottom: 128px;
+      width: 200px;
+      height: 112px;
+      overflow: hidden;
+      border-radius: 10px;
+      opacity: 0.01;
+      pointer-events: none;
+      z-index: 60;
+      background: #000;
+    }
+    #ytFullWrap iframe { width: 100%; height: 100%; border: 0; }
+
   </style>
 </head>
 <body>
@@ -420,7 +436,8 @@
   </div>
 
   <audio id="audioEl" preload="auto"></audio>
-  <iframe id="fullMusicFrame" style="display:none; width:1px; height:1px; border:0;" allow="autoplay; encrypted-media"></iframe>
+  <!-- YouTube フル尺（ブラウザ内再生）用。画面には出さず、下のバーで操作する -->
+  <div id="ytFullWrap"><div id="ytFullPlayer"></div></div>
 
   <!-- 緊急回避オーバーレイ（理科演習ノート） -->
   <div id="panicOverlay">
@@ -459,6 +476,159 @@
     // いま鳴っているのが30秒プレビューか（フル尺に切り替えるとき再生位置を引き継がない）
     let activeIsPreview = true;
     const audio = document.getElementById("audioEl");
+
+    // ================= YouTube フル尺（ブラウザ内再生） =================
+    // 2026-12: サーバー側のフル尺取得（Invidious/Piped/echostreamz 等）は
+    // データセンターIPからのYouTubeアクセスが全部遮断されて全滅した。
+    // 一方、見ている端末（自宅のWi-Fi）からは YouTube が普通に見られるので、
+    // サーバーで音声を取れなかった曲は“埋め込みプレーヤー”で鳴らし、
+    // 再生バー・再生/停止・シーク・前後の曲送りは API 経由で操作する。
+    let ytApiPromise = null;
+    let ytPlayer = null;
+    let ytPlayerReady = false;
+    let ytMode = false;            // いま鳴っているのが YouTube プレーヤーか
+    let ytCandidates = [];         // 同一曲の候補動画（埋め込み不可なら次へ）
+    let ytCandidateIndex = 0;
+    let ytProgressTimer = null;
+    let ytPending = false;
+
+    function loadYouTubeApi() {
+      if (window.YT && window.YT.Player) return Promise.resolve(window.YT);
+      if (ytApiPromise) return ytApiPromise;
+      ytApiPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("YouTube API timeout")), 15000);
+        window.onYouTubeIframeAPIReady = () => { clearTimeout(timer); resolve(window.YT); };
+        const s = document.createElement("script");
+        s.src = "https://www.youtube.com/iframe_api";
+        s.onerror = () => { clearTimeout(timer); reject(new Error("YouTube API load error")); };
+        document.head.appendChild(s);
+      });
+      return ytApiPromise;
+    }
+
+    function stopYouTubePlayback() {
+      ytMode = false;
+      ytPending = false;
+      if (ytProgressTimer) { clearInterval(ytProgressTimer); ytProgressTimer = null; }
+      if (ytPlayer && ytPlayerReady) { try { ytPlayer.stopVideo(); } catch (_) {} }
+    }
+
+    function ytProgressTick() {
+      if (!ytMode || !ytPlayer || !ytPlayerReady) return;
+      let cur = 0, dur = 0;
+      try { cur = ytPlayer.getCurrentTime() || 0; dur = ytPlayer.getDuration() || 0; } catch (_) {}
+      if (dur > 0) {
+        document.getElementById("progressFill").style.width = Math.min((cur / dur) * 100, 100) + "%";
+        document.getElementById("curTime").textContent = formatTime(cur);
+        document.getElementById("totTime").textContent = formatTime(dur);
+      }
+    }
+
+    function onYtStateChange(e) {
+      const state = e && e.data;
+      if (state === 1) {
+        ytMode = true;
+        document.getElementById("dockPlayBtn").textContent = "⏸";
+        const t = currentPlaylist[currentIndex];
+        if (t) document.getElementById("dockArtist").textContent = (t.artist || t.artistName || "") + " · 🎵 フル尺再生中（YouTube）";
+        if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
+        if (!ytProgressTimer) ytProgressTimer = setInterval(ytProgressTick, 500);
+      } else if (state === 2) {
+        document.getElementById("dockPlayBtn").textContent = "▶";
+        if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+      } else if (state === 0) {
+        // 曲の最後まで再生した
+        if (!fullPending) nextTrack();
+      }
+    }
+
+    // 埋め込み不可・動画削除などは次の候補へ。全滅したら30秒試聴に戻す。
+    function onYtError() {
+      if (ytCandidateIndex + 1 < ytCandidates.length) {
+        ytCandidateIndex++;
+        try { ytPlayer.loadVideoById(ytCandidates[ytCandidateIndex].videoId); return; } catch (_) {}
+      }
+      stopYouTubePlayback();
+      const t = currentPlaylist[currentIndex];
+      const name = t ? (t.artist || t.artistName || "") : "";
+      document.getElementById("dockArtist").textContent = name + " · この曲はフル尺で再生できません（📺でTubeを開けます）";
+      if (previewSourceUrl && activeSourceUrl !== previewSourceUrl) {
+        audioFallbackAttempted = true;
+        setAudioSource(previewSourceUrl, true);
+        audio.play().catch(() => {});
+      }
+    }
+
+    /**
+     * YouTube の埋め込みプレーヤーでフル尺再生を始める。
+     * @returns {Promise<boolean>} 再生を始められたら true
+     */
+    async function startYouTubeFull(t, candidates) {
+      const list = Array.isArray(candidates) ? candidates.filter(c => c && c.videoId) : [];
+      if (!list.length) return false;
+      ytCandidates = list.slice(0, 4);
+      ytCandidateIndex = 0;
+      ytPending = true;
+      const artist = t.artist || t.artistName || "";
+      document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺を準備中（YouTube）…";
+
+      let YT;
+      try { YT = await loadYouTubeApi(); } catch (_) { ytPending = false; return false; }
+
+      const videoId = ytCandidates[0].videoId;
+      try {
+        if (!ytPlayer) {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error("player timeout")), 12000);
+            ytPlayer = new YT.Player("ytFullPlayer", {
+              videoId,
+              host: "https://www.youtube-nocookie.com",
+              playerVars: {
+                autoplay: 1, playsinline: 1, controls: 0, disablekb: 1,
+                modestbranding: 1, rel: 0, iv_load_policy: 3,
+                origin: window.location.origin
+              },
+              events: {
+                onReady: () => {
+                  ytPlayerReady = true;
+                  clearTimeout(timer);
+                  try { ytPlayer.playVideo(); } catch (_) {}
+                  resolve();
+                },
+                onStateChange: onYtStateChange,
+                onError: onYtError
+              }
+            });
+          });
+        } else {
+          ytPlayer.loadVideoById(videoId);
+          try { ytPlayer.playVideo(); } catch (_) {}
+        }
+      } catch (_) {
+        ytPending = false;
+        return false;
+      }
+
+      ytMode = true;
+      ytPending = false;
+      if (ytProgressTimer) clearInterval(ytProgressTimer);
+      ytProgressTimer = setInterval(ytProgressTick, 500);
+      return true;
+    }
+
+    // サーバー側でフル尺が取れなかったときに、YouTube の候補動画を探す
+    async function findYouTubeCandidates(t) {
+      const durationSec = Math.round(((t.durationMs || t.trackTimeMillis || 0)) / 1000);
+      const qs = new URLSearchParams({
+        artist: t.artist || t.artistName || "",
+        title: t.title || t.trackName || "",
+        duration: String(durationSec)
+      });
+      const res = await fetch(`${API_BASE}/api/music/ytsearch?${qs.toString()}`, { cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data && data.candidates) || [];
+    }
 
     const API_BASE = window.location.origin.includes("mokori") ? "" : "https://mokori01.onrender.com";
 
@@ -557,6 +727,14 @@
       const bar = e.currentTarget;
       const rect = bar.getBoundingClientRect();
       const pos = (e.clientX - rect.left) / rect.width;
+      if (ytMode && ytPlayer && ytPlayerReady) {
+        let dur = 0;
+        try { dur = ytPlayer.getDuration() || 0; } catch (_) {}
+        if (dur > 0) {
+          try { ytPlayer.seekTo(Math.max(0, Math.min(pos, 1)) * dur, true); } catch (_) {}
+        }
+        return;
+      }
       if (audio.duration && !isNaN(audio.duration)) {
         audio.currentTime = Math.max(0, Math.min(pos * audio.duration, audio.duration));
       }
@@ -594,6 +772,9 @@
       const artist = t.artist || t.artistName || "不明";
       const art = t.artwork || t.artworkUrl || "https://via.placeholder.com/48";
       const preview = t.previewUrl || t.preview || "";
+
+      // 前の曲がYouTube再生中なら止める（audio と二重に鳴らないように）
+      stopYouTubePlayback();
 
       document.getElementById("dockTitle").textContent = title;
       document.getElementById("dockArtist").textContent = artist + (playMode === "full" ? " · 🎵 フル尺を取得中..." : " · ⚡ 30秒試聴中");
@@ -639,7 +820,20 @@
           if (requestId !== playRequestId) return;
           if (!data.ok || !data.url) {
             console.warn("Full-length unavailable:", data && data.why);
-            document.getElementById("dockArtist").textContent = artist + " · 30秒試聴のみ（フル尺の提供元なし）";
+            // サーバー側では音声を取れない → 端末（自宅回线）のYouTubeで鳴らす
+            document.getElementById("dockArtist").textContent = artist + " · 🎵 YouTubeでフル尺を探しています…";
+            let cands = (data && data.ytCandidates) || [];
+            if (!cands.length) {
+              try { cands = await findYouTubeCandidates(t); } catch (_) { cands = []; }
+            }
+            if (requestId !== playRequestId) return;
+            audio.pause();
+            const started = await startYouTubeFull(t, cands);
+            if (requestId !== playRequestId) return;
+            if (!started) {
+              document.getElementById("dockArtist").textContent = artist + " · 30秒試聴のみ（フル尺の提供元なし）";
+              if (previewUrl) { setAudioSource(previewUrl, true); audio.play().catch(() => {}); }
+            }
           } else {
             const fullAudioUrl = absoluteAudioUrl(data.url);
             if (fullAudioUrl !== previewUrl) {
@@ -680,6 +874,13 @@
         } catch (err) {
           if (requestId !== playRequestId) return;
           console.warn("Full-length resolution error:", err);
+          // フル尺の読み込みに失敗したときも YouTube で鳴らしてみる
+          try {
+            const cands = await findYouTubeCandidates(t);
+            if (requestId !== playRequestId) return;
+            const started = await startYouTubeFull(t, cands);
+            if (started) return;
+          } catch (_) {}
           if (previewUrl && activeSourceUrl !== previewUrl) {
             audioFallbackAttempted = true;
             setAudioSource(previewUrl, true);
@@ -718,6 +919,19 @@
     }
 
     function togglePlay() {
+      // YouTube プレーヤーで鳴っているときはそちらを操作
+      if (ytMode && ytPlayer && ytPlayerReady) {
+        let state = -1;
+        try { state = ytPlayer.getPlayerState(); } catch (_) {}
+        if (state === 1) {
+          try { ytPlayer.pauseVideo(); } catch (_) {}
+          document.getElementById("dockPlayBtn").textContent = "▶";
+        } else {
+          try { ytPlayer.playVideo(); } catch (_) {}
+          document.getElementById("dockPlayBtn").textContent = "⏸";
+        }
+        return;
+      }
       if (!audio.src) {
         if (currentPlaylist.length > 0) playTrack(0);
         return;
@@ -837,6 +1051,7 @@
       overlay.style.display = (overlay.style.display === "flex") ? "none" : "flex";
       if (overlay.style.display === "flex") {
         audio.pause();
+        if (ytMode && ytPlayer && ytPlayerReady) { try { ytPlayer.pauseVideo(); } catch (_) {} }
         document.getElementById("dockPlayBtn").textContent = "▶";
       }
     }
