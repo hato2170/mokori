@@ -963,7 +963,17 @@
           if (requestId !== playRequestId) return;
           // 曲は必ず先頭から
           try { audio.currentTime = 0; } catch (_) {}
-          await audio.play();
+          try {
+            await audio.play();
+          } catch (playErr) {
+            // iOS に自動再生を止められた場合でも、フル尺はセット済みなので▶で鳴らせる
+            console.warn("Autoplay blocked:", playErr);
+            document.getElementById("dockPlayBtn").textContent = "▶";
+            document.getElementById("dockArtist").textContent = artist + " · 🎵 フル尺の準備完了（▶で再生）";
+            updateFavIcon();
+            renderTrackList(currentPlaylist);
+            return;
+          }
           if (requestId === playRequestId) {
             document.getElementById("dockPlayBtn").textContent = "⏸";
             const SOURCE_LABELS = { audius: "Audius", youtube: "YouTube", bilibili: "Bilibili", kugou: "Kugou", kuwo: "Kuwo", soundcloud: "SoundCloud" };
@@ -1163,6 +1173,7 @@
     });
 
     // 初期起動: トレンドプレイリスト展開
+    setupMediaSession();
     loadPlaylist("jpop");
   </script>
 </body>
