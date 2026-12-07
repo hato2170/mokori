@@ -509,6 +509,8 @@
     let audioFallbackAttempted = false;
     // フル尺を取得している最中か（30秒プレビューが終わっても次の曲に飛ばさない）
     let fullPending = false;
+    // いま鳴っている曲（トレンドを実データに差し替えるとき、その曲の位置を保つため）
+    let activeTrack = null;
     // いま鳴っているのが30秒プレビューか（フル尺に切り替えるとき再生位置を引き継がない）
     let activeIsPreview = true;
     const audio = document.getElementById("audioEl");
@@ -883,6 +885,7 @@
       const requestId = ++playRequestId;
       currentIndex = idx;
       const t = currentPlaylist[idx];
+      activeTrack = t;
       const title = t.title || t.trackName || "無題";
       const artist = t.artist || t.artistName || "不明";
       const art = t.artwork || t.artworkUrl || ART_PLACEHOLDER;
@@ -1178,9 +1181,10 @@
       if (!fresh) return;
       TREND_CACHE[kind] = fresh;
       if (token !== playlistToken || currentPlaylistKind !== kind) return; // 別のタブに切り替わった
-      if (fullPending || (!audio.paused && !audio.ended)) return;          // もう再生を始めている
+      // 鳴っている曲があれば、差し替え後もその曲の位置を指すようにする
+      const playingIdx = activeTrack ? fresh.findIndex(x => x.title === activeTrack.title && x.artist === activeTrack.artist) : -1;
       currentPlaylist = [...fresh];
-      currentIndex = 0;
+      currentIndex = playingIdx >= 0 ? playingIdx : 0;
       renderTrackList(currentPlaylist);
     }
 
