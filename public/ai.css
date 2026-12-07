@@ -81,7 +81,7 @@ button, textarea, select { font: inherit; }
 .chip-remove:hover { color: #ef4444; }
 
 /* Composer container & Toolbar */
-.composer-container { width: min(100% - 24px, 720px); margin: 0 auto; display: flex; flex-direction: column; gap: 6px; position: sticky; bottom: 8px; background: rgba(255,255,255,.98); padding-top: 4px; z-index: 5; }
+.composer-container { width: min(100% - 24px, 720px); margin: 0 auto; display: flex; flex-direction: column; gap: 6px; position: sticky; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); background: rgba(255,255,255,.98); padding-top: 4px; z-index: 5; }
 .composer-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 12px; }
 .model-pill { display: inline-flex; align-items: center; gap: 4px; background: #f8fafc; border: 1px solid #d1d5db; border-radius: 16px; padding: 2px 8px; }
 .toolbar-label { font-weight: 700; color: #475569; font-size: 11px; }

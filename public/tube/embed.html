@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>若雪幸せTube · 全画面プレイヤー</title>
   <style>
@@ -31,6 +31,9 @@
   </style>
 </head>
 <body>
+  <!-- ホーム画面アプリ(iOS)でSafariに飛ばず、この画面から戻れるようにする小さな「‹」 -->
+  <a id="backToTube" href="/tube/" aria-label="若雪幸せTubeへもどる" title="若雪幸せTubeへもどる"
+     style="position:fixed; z-index:50; left:calc(10px + env(safe-area-inset-left, 0px)); top:calc(10px + env(safe-area-inset-top, 0px)); width:38px; height:38px; display:flex; align-items:center; justify-content:center; border-radius:50%; background:rgba(0,0,0,0.45); color:#fff; text-decoration:none; font-size:22px; font-weight:700; line-height:1;">‹</a>
   <video id="mp4Video" controls playsinline webkit-playsinline autoplay preload="auto"></video>
   <!-- 音声が別トラックのとき用。display:none だと iOS が再生しないことがあるので 1px で置く -->
   <audio id="syncAudio" playsinline preload="auto" style="position:absolute; left:0; bottom:0; width:1px; height:1px; opacity:0.01;" aria-hidden="true"></audio>
@@ -40,6 +43,11 @@
     <button onclick="load()">🔁 もう一度読み込む</button>
   </div>
   <script>
+    // 「‹」は、この画面に来た履歴があれば戻る（無ければTubeのトップへ）
+    document.getElementById("backToTube").addEventListener("click", function (e) {
+      if (window.history.length > 1) { e.preventDefault(); window.history.back(); }
+    });
+
     // 自ドメイン内だけで完結する全画面プレイヤー（外部ドメインへは一切取りに行かない）
     const params = new URLSearchParams(location.search);
     const videoId = (params.get("v") || "").trim();

@@ -98,10 +98,17 @@ app.use((req, res, next) => {
 app.use(express.static("public", {
   etag: false,
   maxAge: 0,
-  setHeaders: (res) => {
+  setHeaders: (res, filePath) => {
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Expires", "0");
+    // 📱 PWA: Renderは .webmanifest を binary/octet-stream で返してしまうため、明示しておく
+    const p = String(filePath || "");
+    if (p.endsWith(".webmanifest")) {
+      res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    } else if (p.endsWith("manifest.json")) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+    }
   }
 }));
 

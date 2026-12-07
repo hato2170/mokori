@@ -5,12 +5,23 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#faf9f6">
+  <!-- ホーム画面アプリ（PWA）設定: 見た目は変えずにアプリとして起動できるようにする -->
+  <link rel="manifest" href="/manifest.json">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="mokori">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+  <script src="/pwa.js" defer></script>
+
   <title>友達 - mokori</title>
   <style>
     * { box-sizing: border-box; }
     body {
       margin: 0;
       padding: 24px 16px 48px;
+      padding-bottom: calc(48px + env(safe-area-inset-bottom, 0px));
       background: #faf9f6;
       color: #34342f;
       font-family: -apple-system, BlinkMacSystemFont, sans-serif;

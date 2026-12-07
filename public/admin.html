@@ -4,11 +4,21 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#faf9f6">
+<!-- ホーム画面アプリ（PWA）設定: 見た目は変えずにアプリとして起動できるようにする -->
+<link rel="manifest" href="/manifest.json">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="mokori">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+<script src="/pwa.js" defer></script>
+
 <title>mokori 管理</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body {
-    margin: 0; padding: 14px 14px 60px;
+    margin: 0; padding: 14px 14px 60px; padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px));
     background: #faf9f6; color: #34342f;
     font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
     font-size: 14px; line-height: 1.55;
@@ -75,7 +85,7 @@
 <header>
   <span class="goat">🐐</span>
   <div>
-    <h1>mokori 管理</h1>
+    <h1><a href="/chat.html" title="トークへもどる" style="color:inherit; text-decoration:none; font-weight:600; opacity:.55; margin-right:2px;">‹</a> mokori 管理</h1>
     <div class="sub" id="whoami">確認中…</div>
   </div>
 </header>
