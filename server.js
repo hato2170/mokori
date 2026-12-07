@@ -4223,6 +4223,21 @@ app.get("/api/music/full", async (req, res) => {
   }
 });
 
+// リアルタイムのトレンドチャート（Apple Music / iTunes 公式RSS）
+// 🎵 J-POPトレンド (genre=27) / 🎤 HipHopトレンド (genre=18) を本物のランキングから作る。
+// 学校iPad（i-フィルター）でも自ドメイン経由で取れるよう、取得はサーバー側で行う。
+app.get("/api/music/trends", async (req, res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  try {
+    const { getTrends } = require("./lib/music-trends");
+    const out = await getTrends(req.query.genre);
+    return res.json(out);
+  } catch (err) {
+    return res.status(200).json({ ok: false, why: String(err && err.message || err).slice(0, 150) });
+  }
+});
+
 // YouTube の候補動画を返す（画面側の埋め込みプレーヤー用）
 // サーバー側で音声ストリームを取れない（データセンターIPのYouTube遮断）ため、
 // 「どの動画を鳴らすか」だけをサーバーで決めて、再生は端末のブラウザで行う。
@@ -4332,7 +4347,28 @@ app.get("/api/music/search", async (req, res) => {
     let extra = [];
     try {
       const { searchServerSources } = require("./lib/music-full");
-      extra = await searchServerSources(query, 8);
+      // 「justyouandi」のような空白無しの連結英字でも見つけられるように、
+      // iTunes が返した正式表記のタイトル（Just You And I）でも探す。
+      // また「(Originally performed by 安室奈美恵)」から原曲アーティスト名を拾って、
+      // 「安室奈美恵 Just You and I」でも探し、その候補を上位に出す。
+      const stripParen = (s) => String(s || "").replace(/[（(\[【][^）)\]】]*[）)\]】]/g, " ").replace(/\s+/g, " ").trim();
+      const canonTitles = [];
+      for (const s of songs) {
+        const t = stripParen(s.title);
+        if (t && t.length >= 2 && !canonTitles.includes(t)) canonTitles.push(t);
+        if (canonTitles.length >= 3) break;
+      }
+      const originArtists = [];
+      for (const s of songs) {
+        const m = String((s.title || "") + " " + (s.album || "")).match(/originally\s+(?:performed|recorded)\s+by\s+([^)\]\[]+)/i);
+        const name = m && m[1] ? m[1].replace(/\s+/g, " ").trim() : "";
+        if (name && !originArtists.includes(name)) originArtists.push(name);
+      }
+      const queries = [query, ...canonTitles];
+      for (const a of originArtists.slice(0, 2)) {
+        for (const t of canonTitles.slice(0, 2)) queries.push(a + " " + t);
+      }
+      extra = await searchServerSources(queries, 8, { artistHints: originArtists });
     } catch (e) {
       console.warn("music search supplement failed:", String(e && e.message || e).slice(0, 120));
     }
@@ -4351,7 +4387,10 @@ app.get("/api/music/search", async (req, res) => {
         collectionName: item.album || "",
         artworkUrl: item.artwork || "",
         trackTimeMillis: item.durationMs || 0,
-        serverSource: true
+        // この曲はサーバー側の音源をそのままフル再生できる（画面は source/sourceId を使う）
+        serverSource: true,
+        fullSource: item.source,
+        fullUrl: `/api/music/fullfile?src=${encodeURIComponent(item.source)}&id=${encodeURIComponent(item.sourceId)}`
       });
     }
     // Apple Music に無い曲を取りこぼさないよう、先頭寄りに差し込む（iTunesの上位2件の次）

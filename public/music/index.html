@@ -1126,7 +1126,28 @@
       }
     }
 
-    function loadPlaylist(type) {
+    // ===== リアルタイム・トレンド（iTunes/Apple Music の実際のランキング） =====
+    // 固定リストは「取れるまでの下敷き」と「取得失敗時のフォールバック」だけに使う。
+    const TREND_CACHE = { jpop: null, hiphop: null };
+    let playlistToken = 0;
+    let currentPlaylistKind = "jpop";
+
+    async function fetchTrendTracks(kind) {
+      try {
+        const res = await fetch(`${API_BASE}/api/music/trends?genre=${encodeURIComponent(kind)}`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(9000)
+        });
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (!data || !data.ok || !Array.isArray(data.tracks) || !data.tracks.length) return null;
+        return data.tracks;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    async function loadPlaylist(type) {
       document.querySelectorAll(".pl-tab-btn").forEach(b => b.classList.remove("active"));
       if (type === "fav") {
         document.getElementById("tabFav").classList.add("active");
@@ -1141,11 +1162,24 @@
         }
         return;
       }
-      // HipHopトレンド / J-POPトレンド（個人の好みではなく、みんなが聴く定番）
-      const list = type === "hiphop" ? DEFAULT_HIPHOP : DEFAULT_JPOP;
-      const btn = document.getElementById(type === "hiphop" ? "tabHiphop" : "tabJpop");
+      // HipHopトレンド / J-POPトレンド（Apple Music の実際のランキング）
+      const kind = type === "hiphop" ? "hiphop" : "jpop";
+      currentPlaylistKind = kind;
+      const btn = document.getElementById(kind === "hiphop" ? "tabHiphop" : "tabJpop");
       if (btn) btn.classList.add("active");
-      currentPlaylist = [...list];
+      const fallback = kind === "hiphop" ? DEFAULT_HIPHOP : DEFAULT_JPOP;
+      currentPlaylist = [...(TREND_CACHE[kind] || fallback)];
+      currentIndex = 0;
+      renderTrackList(currentPlaylist);
+
+      // 本物のチャートを取得して差し替える（取得中も一覧は出したまま）
+      const token = ++playlistToken;
+      const fresh = await fetchTrendTracks(kind);
+      if (!fresh) return;
+      TREND_CACHE[kind] = fresh;
+      if (token !== playlistToken || currentPlaylistKind !== kind) return; // 別のタブに切り替わった
+      if (fullPending || (!audio.paused && !audio.ended)) return;          // もう再生を始めている
+      currentPlaylist = [...fresh];
       currentIndex = 0;
       renderTrackList(currentPlaylist);
     }
