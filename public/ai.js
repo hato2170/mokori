@@ -124,7 +124,7 @@ function friendlyAiError(status, errData) {
   const message = (errData && errData.message) || "";
   if (code === "user_daily_limit") return "今日AIを使える回数の上限（20回）に達しました。明日の朝9時以降にまた使えます。";
   if (code === "daily_budget_reached") return "今日のAIの無料枠がいっぱいです。しばらく時間をおいてから試してください。";
-  if (code === "request_in_progress") return "前の返事をまだ作っています。10秒ほど待ってから、もう一度送ってください。";
+  if (code === "request_in_progress") return "前の返事をまだ作っています。少し待って（最大2分ほど）もう一度送ってください。";
   if (code === "conversation_full") return "この会話が長くなりすぎました。上の「➕ 新規」で新しい会話を始めてください。";
   if (code === "conversation_limit") return "会話の数が上限（50件）に達しました。「📁 会話一覧」から使わない会話を削除してください。";
   if (code === "empty_model_response" || code === "service_unavailable") {
