@@ -20,8 +20,8 @@ const app = express();
 app.set("trust proxy", 1);
 // 🧯 ずっと返らないリクエストで接続を埋め尽くされないようにする（25秒で打ち切り）
 app.use((req, res, next) => {
-  if (req.path.startsWith("/api/proxy") || req.path.startsWith("/api/tube") || req.path.startsWith("/api/music") || req.path.startsWith("/api/d1/") || req.path.startsWith("/api/admin/d1")) {
-    return next(); // ストリーミング系・D1の一括同期は長くかかるので除外
+  if (req.path.startsWith("/api/proxy") || req.path.startsWith("/api/tube") || req.path.startsWith("/api/music") || req.path.startsWith("/api/ai") || req.path.startsWith("/api/d1/") || req.path.startsWith("/api/admin/d1")) {
+    return next(); // ストリーミング系・AI・D1の一括同期は長くかかるので除外
   }
   const timer = setTimeout(() => {
     if (!res.headersSent) {
@@ -173,6 +173,108 @@ try {
   }
 } catch (error) {
   console.error("Firebase setup error:", error.message);
+}
+
+// ====================================================
+// 🤝 AI中継(/api/ai)のログイン確認
+//   ・mokori本体のログイン（mokori-by-riona-iwakami）に加えて、
+//     なかまの myyajuu（schoolsns-9d994）のログインでもAIを使えるようにする。
+//   ・usa-1192 から mokori01 のAIへフォールバックしたときに、ここが mokori 用の
+//     トークンしか通さず 401 で弾いていたのが「aiが401」の原因（2026-12-08 修正）。
+//   ・署名の検証は Firebase の公開鍵で行うため、追加プロジェクトの
+//     サービスアカウント（環境変数）は要らない。aud（プロジェクトID）で必ず固定する。
+//   ・未ログイン／不正トークン／期限切れは今まで通り 401 で弾く（認証の抜け穴は作らない）。
+// ====================================================
+const AI_TRUSTED_PROJECTS = String(process.env.AI_TRUSTED_PROJECTS || "schoolsns-9d994")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const aiAuthApps = []; // [{ projectId, auth }]
+
+function addAiAuthApp(projectId, authInstance) {
+  if (!authInstance) return;
+  const pid = String(projectId || "");
+  if (aiAuthApps.some((a) => a.projectId === pid)) return;
+  aiAuthApps.push({ projectId: pid, auth: authInstance });
+}
+
+(function setupAiAuthApps() {
+  if (auth) {
+    let mainProjectId = "";
+    try { mainProjectId = admin.app().options.projectId || ""; } catch (_) {}
+    addAiAuthApp(mainProjectId, auth);
+  }
+  for (const pid of AI_TRUSTED_PROJECTS) {
+    if (!pid) continue;
+    if (aiAuthApps.some((a) => a.projectId === pid)) continue;
+    try {
+      const appName = "ai-auth-" + pid.replace(/[^a-zA-Z0-9_-]/g, "");
+      const existing = (admin.apps || []).find((a) => a && a.name === appName);
+      const extraApp = existing || admin.initializeApp({ projectId: pid }, appName);
+      addAiAuthApp(pid, extraApp.auth());
+      console.log("AI auth: extra project enabled ->", pid);
+    } catch (e) {
+      console.warn("AI auth: extra project setup failed (" + pid + "):", e.message);
+    }
+  }
+})();
+
+// 「トークン自体が不正」と分かるエラー。これ以外（通信失敗・鍵取得失敗など）は
+// 一時障害の可能性があるので 401 ではなく 503 にして、正規の利用者を締め出さない。
+const AI_INVALID_TOKEN_CODES = new Set([
+  "auth/argument-error",
+  "auth/id-token-expired",
+  "auth/id-token-revoked",
+  "auth/invalid-id-token",
+  "auth/user-disabled"
+]);
+
+async function verifyAiIdToken(token) {
+  if (!aiAuthApps.length) return { ok: false, status: 503, reason: "no_verifier" };
+  let invalid = 0;
+  let other = 0;
+  let lastCode = "";
+  for (const entry of aiAuthApps) {
+    try {
+      const decoded = await entry.auth.verifyIdToken(token, false);
+      return { ok: true, decoded, projectId: entry.projectId };
+    } catch (err) {
+      const code = (err && err.code) || "";
+      lastCode = code || (err && err.message) || "unknown";
+      if (AI_INVALID_TOKEN_CODES.has(code)) invalid += 1;
+      else other += 1;
+    }
+  }
+  // 全部のプロジェクトで「不正」と判定できたときだけ 401（＝確実に弾ける）
+  if (invalid === aiAuthApps.length) return { ok: false, status: 401, reason: lastCode };
+  return { ok: false, status: 503, reason: lastCode };
+}
+
+async function requireAiLogin(req, res, next) {
+  const header = req.headers.authorization || "";
+  const match = header.match(/^Bearer (.+)$/);
+  if (!match) {
+    return res.status(401).json({ error: "ログインしてください。" });
+  }
+  const result = await verifyAiIdToken(match[1]);
+  if (!result.ok) {
+    if (result.status === 401) {
+      return res.status(401).json({ error: "ログイン情報を確認できませんでした。" });
+    }
+    return res.status(503).json({
+      error: "認証サービスが利用できません。少し待ってからもう一度試してください。",
+      retryable: true
+    });
+  }
+  req.user = result.decoded;
+  // 利用停止（BAN）の判定はメモリ上の設定で行う（Firestore読み取りを増やさない）
+  try {
+    const banned = Array.isArray(appSettings.data.bannedUids) ? appSettings.data.bannedUids : [];
+    if (banned.includes(result.decoded.uid)) {
+      return res.status(403).json({ error: "このアカウントは利用停止中です。", banned: true });
+    }
+  } catch (_) {}
+  return next();
 }
 
 // ====================================================
@@ -4902,9 +5004,10 @@ app.use('/api/ai', (req, res, next) => {
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
-  // ※ Cloudflare Worker (myyajuu-ai-worker) が自身でFirebase IDトークンの署名・有効期限を検証するため透過転送
+  // ※ Cloudflare Worker (myyajuu-ai-worker) も自身で署名・有効期限を検証する。
+  //    ここでは mokori と myyajuu（schoolsns-9d994）の両方のログインを通す。
   next();
-}, requireLogin, async (req, res) => {
+}, requireAiLogin, async (req, res) => {
 
   const targetUrl = 'https://myyajuu-ai-worker.harumei-260329.workers.dev' + req.url;
   try {
