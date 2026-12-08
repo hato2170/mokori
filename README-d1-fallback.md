@@ -46,7 +46,7 @@ Firestore の無料枠は **1日5万回の読み取り**で、使い切ると全
 
 | 変数 | 例 | 説明 |
 | --- | --- | --- |
-| `D1_MIRROR_URL` | `https://mokori-d1-mirror.harumei-260329.workers.dev` | Worker のURL |
+| `D1_MIRROR_URL` | `https://mokori-d1-mirror.<Cloudflareのアカウント名>.workers.dev` | Worker のURL |
 | `D1_MIRROR_SECRET` | （ランダムな長い文字列） | Worker と同じ共有シークレット |
 
 未設定のときは、これまでどおり Firestore だけで動きます（何も壊れません）。

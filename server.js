@@ -17,6 +17,7 @@ const { generateAiReply, aiErrorText } = require("./lib/ai-reply");
 const { createIceServersProvider } = require("./lib/turn-ice");
 
 const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
 // 🧯 ずっと返らないリクエストで接続を埋め尽くされないようにする（25秒で打ち切り）
 app.use((req, res, next) => {
@@ -475,7 +476,14 @@ const SESSION_TTL_MS = 60 * 24 * 60 * 60 * 1000; // 60日
 let sessionHmacKey = null;
 function getSessionKey() {
   if (sessionHmacKey) return sessionHmacKey;
-  const src = String(process.env.SESSION_SECRET || process.env.FIREBASE_SERVICE_ACCOUNT || "mokori-session-fallback");
+  // 既定値（ソースに書いた固定文字列）は誰でも読めるので使わない。
+  // 環境変数が無いときは「このプロセス限りのランダム鍵」にして、偽造を防ぐ
+  // （再起動でセッションは切れるが、固定鍵で偽造されるより安全）。
+  const envSrc = process.env.SESSION_SECRET || process.env.FIREBASE_SERVICE_ACCOUNT;
+  if (!envSrc) {
+    console.warn("[security] SESSION_SECRET / FIREBASE_SERVICE_ACCOUNT が未設定のため、起動ごとのランダム鍵で署名します（再起動でログインが切れます）。");
+  }
+  const src = envSrc || crypto.randomBytes(32).toString("hex");
   sessionHmacKey = crypto.createHash("sha256").update("mokori-session-v1:" + src).digest();
   return sessionHmacKey;
 }
@@ -655,7 +663,13 @@ const MESSAGE_HISTORY_PAGE = 40; // 「もっと前のメッセージ」1回あ�
 //     必要なときだけ取りにいく（ブラウザは強くキャッシュする）。
 //   ・Firestore 側の保存形式は変えないので、古いメッセージもそのまま見れる。
 // ----------------------------------------------------
-const MEDIA_SIGN_KEY = process.env.MEDIA_SIGN_KEY || "mokori-media-v1";
+const MEDIA_SIGN_KEY = process.env.MEDIA_SIGN_KEY || crypto
+  .createHash("sha256")
+  .update(
+    "mokori-media-v1:" +
+      (process.env.FIREBASE_SERVICE_ACCOUNT || process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex"))
+  )
+  .digest("hex");
 function signMedia(chatId, messageId) {
   return crypto.createHmac("sha256", MEDIA_SIGN_KEY)
     .update(`${chatId}:${messageId}`).digest("hex").slice(0, 24);
@@ -5077,10 +5091,6 @@ process.on("uncaughtException", (error) => {
   noteCrash("Uncaught Exception", error && (error.stack || error.message || String(error)));
 });
 
-process.on("uncaughtException", (error) => {
-  console.error("Uncaught Exception:", error);
-});
-
 
 function isBlockedHost(host) {
   if (!host) return true;
@@ -8153,6 +8163,123 @@ app.get("/api/tube/search", async (req, res) => {
 // 音楽・動画ストリーミング & 学タブ（学校iPad）プロキシ
 // ==========================================
 
+
+// ==========================================
+// 外部URLの中継前チェック（SSRF・オープンプロキシ対策）
+// ==========================================
+// ・http/https 以外、URL内のユーザー名/パスワード、特殊ポートは拒否
+// ・内部向けホスト名・私設IP・クラウドのメタデータIPは拒否
+// ・ホスト名は DNS を引いて、解決先が全部グローバルIPか確認
+//   （127.0.0.1 を指す独自ドメインのような DNS リバインディング対策）
+// ・リダイレクトは自分で追い、飛び先も毎回同じ検査に通す
+const SSRF_PRIVATE_IP_RE =
+  /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|198\.1[89]\.)/;
+const SSRF_ALLOWED_PORTS = new Set(["", "80", "443", "8080", "8443"]);
+const ssrfHostCache = new Map(); // host -> { ok, at }
+
+function ssrfIsPrivateIp(ip) {
+  const v = String(ip || "").trim().toLowerCase();
+  if (!v) return true;
+  if (v.includes(":")) {
+    // IPv6: loopback / link-local / unique-local は内部向け
+    return (
+      v === "::1" ||
+      v === "::" ||
+      v.startsWith("fe80") ||
+      v.startsWith("fc") ||
+      v.startsWith("fd") ||
+      v.startsWith("::ffff:127.") ||
+      v.startsWith("::ffff:10.") ||
+      v.startsWith("::ffff:192.168.")
+    );
+  }
+  return SSRF_PRIVATE_IP_RE.test(v);
+}
+
+async function ssrfIsPublicHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  if (!h) return false;
+  if (isBlockedHost(h)) return false;
+  // IPリテラルはそのまま判定
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(":")) return !ssrfIsPrivateIp(h);
+  const cached = ssrfHostCache.get(h);
+  if (cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.ok;
+  let ok = false;
+  try {
+    const addrs = await dns.promises.lookup(h, { all: true, family: 0 });
+    ok = addrs.length > 0 && addrs.every((a) => !ssrfIsPrivateIp(a.address));
+  } catch (_) {
+    ok = false;
+  }
+  ssrfHostCache.set(h, { ok, at: Date.now() });
+  if (ssrfHostCache.size > 800) {
+    const now = Date.now();
+    for (const [k, v] of ssrfHostCache) {
+      if (now - v.at > 10 * 60 * 1000) ssrfHostCache.delete(k);
+    }
+    while (ssrfHostCache.size > 800) ssrfHostCache.delete(ssrfHostCache.keys().next().value);
+  }
+  return ok;
+}
+
+async function ssrfCheckUrl(rawUrl) {
+  let u;
+  try {
+    u = new URL(String(rawUrl || ""));
+  } catch (_) {
+    return { ok: false, reason: "invalid" };
+  }
+  if (!/^https?:$/.test(u.protocol)) return { ok: false, reason: "scheme" };
+  if (u.username || u.password) return { ok: false, reason: "credentials" };
+  if (!SSRF_ALLOWED_PORTS.has(u.port)) return { ok: false, reason: "port" };
+  if (!(await ssrfIsPublicHost(u.hostname))) return { ok: false, reason: "host" };
+  return { ok: true, url: u };
+}
+
+// リダイレクトを手で追い、各ホップを ssrfCheckUrl に通してから取得する。
+async function ssrfSafeFetch(rawUrl, init = {}, maxHops = 3) {
+  let current = String(rawUrl);
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const verdict = await ssrfCheckUrl(current);
+    if (!verdict.ok) {
+      const err = new Error("blocked-url");
+      err.code = "BLOCKED_URL";
+      throw err;
+    }
+    const resp = await fetch(current, { ...init, redirect: "manual" });
+    if ([301, 302, 303, 307, 308].includes(resp.status)) {
+      const loc = resp.headers.get("location");
+      if (!loc) return resp;
+      try {
+        current = new URL(loc, current).toString();
+      } catch (_) {
+        const err = new Error("blocked-url");
+        err.code = "BLOCKED_URL";
+        throw err;
+      }
+      continue;
+    }
+    return resp;
+  }
+  const err = new Error("too-many-redirects");
+  err.code = "BLOCKED_URL";
+  throw err;
+}
+
+// /api/music/stream の中継先は iTunes の試聴音源だけ（曲のフル尺は /api/music/fullfile 側）。
+// 万一ここを踏み台にされても他サイトへ中継できないよう、行き先を絞る。
+const MUSIC_STREAM_HOSTS = ["itunes.apple.com", "mzstatic.com"];
+const MUSIC_STREAM_EXTRA_HOSTS = String(process.env.MUSIC_STREAM_EXTRA_HOSTS || "")
+  .split(",")
+  .map((x) => x.trim().toLowerCase())
+  .filter(Boolean);
+function isAllowedMusicStreamHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  return [...MUSIC_STREAM_HOSTS, ...MUSIC_STREAM_EXTRA_HOSTS].some(
+    (d) => h === d || h.endsWith("." + d)
+  );
+}
+
 // 1. 音楽ストリーミングプロキシ (Render経由・Rangeヘッダー完全対応・iOS/iPad Safari対応)
 app.get("/api/music/stream", async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -8160,13 +8287,18 @@ app.get("/api/music/stream", async (req, res) => {
   const targetUrl = String(req.query.url || "").trim();
   if (!targetUrl) return res.status(400).send("url parameter required");
 
+  const musicVerdict = await ssrfCheckUrl(targetUrl);
+  if (!musicVerdict.ok || !isAllowedMusicStreamHost(musicVerdict.url.hostname)) {
+    return res.status(403).send("このURLは中継できません");
+  }
+
   try {
     const range = req.headers.range;
     const fetchHeaders = {
       "User-Agent": "Mozilla/5.0 (iPad; CPU OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
       ...(range ? { Range: range } : {})
     };
-    const upstream = await fetch(targetUrl, {
+    const upstream = await ssrfSafeFetch(targetUrl, {
       headers: fetchHeaders,
       signal: AbortSignal.timeout(15000)
     });
@@ -8198,7 +8330,7 @@ app.get("/api/music/stream", async (req, res) => {
     Readable.fromWeb(upstream.body).pipe(res);
   } catch (err) {
     if (!res.headersSent) {
-      res.status(500).send("Music stream failed: " + err.message);
+      res.status(500).send("音源を取得できませんでした");
     }
   }
 });
@@ -8279,6 +8411,14 @@ app.get("/api/tube/proxy-stream", async (req, res) => {
   const targetUrl = String(req.query.url || "").trim();
   if (!targetUrl) return res.status(400).send("url parameter required");
 
+  // 中継先は Invidious 各インスタンス（動画URL/音声URL）や googlevideo など。
+  // インスタンスは日々入れ替わるためドメイン固定はせず、内部アドレス・私設IP・
+  // メタデータIP への到達を確実に塞ぐ（SSRF・帯域の踏み台対策）。
+  const tubeVerdict = await ssrfCheckUrl(targetUrl);
+  if (!tubeVerdict.ok) {
+    return res.status(403).send("このURLは中継できません");
+  }
+
   const rangeHeader = String(req.headers.range || "").trim();
   const rangeMatch = /^bytes=(\d+)-(\d*)$/i.exec(rangeHeader);
   const rangeStart = rangeMatch ? parseInt(rangeMatch[1], 10) : -1;
@@ -8313,7 +8453,7 @@ app.get("/api/tube/proxy-stream", async (req, res) => {
       "Referer": "https://www.youtube.com/",
       ...(rangeHeader ? { Range: rangeHeader } : {})
     };
-    let upstream = await fetch(targetUrl, {
+    let upstream = await ssrfSafeFetch(targetUrl, {
       headers: fetchHeaders,
       signal: ac.signal
     });
@@ -8322,7 +8462,7 @@ app.get("/api/tube/proxy-stream", async (req, res) => {
     if ([403, 410, 429, 502, 503].includes(upstream.status)) {
       try {
         await new Promise((r) => setTimeout(r, 500));
-        upstream = await fetch(targetUrl, { headers: fetchHeaders, signal: ac.signal });
+        upstream = await ssrfSafeFetch(targetUrl, { headers: fetchHeaders, signal: ac.signal });
       } catch (_) {}
     }
 
@@ -8334,7 +8474,7 @@ app.get("/api/tube/proxy-stream", async (req, res) => {
       try {
         const boundedEnd = rangeStart + 2 * 1024 * 1024 - 1;
         const boundedHeaders = { ...fetchHeaders, Range: `bytes=${rangeStart}-${boundedEnd}` };
-        const retry = await fetch(targetUrl, { headers: boundedHeaders, signal: ac.signal });
+        const retry = await ssrfSafeFetch(targetUrl, { headers: boundedHeaders, signal: ac.signal });
         if (retry.ok) upstream = retry;
       } catch (_) {}
     }
@@ -8405,7 +8545,7 @@ app.get("/api/tube/proxy-stream", async (req, res) => {
     stream.pipe(res);
   } catch (err) {
     if (ac.signal.aborted) return;
-    if (!res.headersSent) res.status(500).send("Video stream error: " + err.message);
+    if (!res.headersSent) res.status(500).send("動画を取得できませんでした");
   }
 });
 

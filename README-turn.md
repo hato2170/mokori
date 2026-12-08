@@ -23,7 +23,7 @@
 | `METERED_TURN_DOMAIN` | `mokori-turn.metered.live` |
 | `METERED_TURN_API_KEY` | Metered ダッシュボード → TURN → Credentials → 「Show API Key」の値（**このファイルには書かない**） |
 
-- 値の取得元: https://dashboard.metered.ca/v2/turn/credentials （アカウントは `hatosan2170@gmail.com`）
+- 値の取得元: https://dashboard.metered.ca/v2/turn/credentials （Metered のアカウントでログイン）
 - mokori02 は Blueprint 管理だが、TURN の2つは `render.yaml` に書かない
   （リポジトリにキーを置かないため）。ダッシュボード側で設定する。
 

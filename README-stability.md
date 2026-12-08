@@ -39,7 +39,7 @@
   **新規サービス作成だけは Render ダッシュボードのログインが必要**（下記）。
 
 ### 予備サーバーを作る手順（1回だけ・約3分）
-1. https://dashboard.render.com/ に `tukuharu2170@gmail.com`（Google）でログイン
+1. https://dashboard.render.com/ にログイン（Render のアカウントで）
 2. New + → **Blueprint** → `hato2170/mokori` を選択 → Apply
 3. `mokori02` の Environment → `FIREBASE_SERVICE_ACCOUNT` に
    `mokori01` と同じJSONを貼り付けて保存

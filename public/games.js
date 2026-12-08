@@ -1888,6 +1888,9 @@
 
   function renderBrawlWebglGame(container) {
     currentMokoriBrawlServer = 1;
+    // テンプレートリテラル内で文字列連結を書くと属性としてそのまま出力され、
+    // iframe の src が「/api/proxy?url=」で切れていた（WebGL版が開けない原因）。
+    const BRAWL_EMBED_DEFAULT = "/api/proxy?url=" + encodeURIComponent("https://staticquasar931.github.io/Brawl-Stars/");
     container.innerHTML = `
       <div style="display:flex; flex-direction:column; width:100%; height:100%; max-width:860px; margin:0 auto; padding:4px;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px; background:#f0eee8; padding:8px 12px; border-radius:10px;">
@@ -1904,7 +1907,7 @@
           </div>
         </div>
         <div id="mokoriBrawlIframeWrap" style="flex:1; width:100%; min-height:480px; height:68vh; border-radius:12px; overflow:hidden; border:2px solid #e0ded5; background:#000;">
-          <iframe id="mokoriBrawlIframe" src="/api/proxy?url=" + encodeURIComponent("https://staticquasar931.github.io/Brawl-Stars/") style="width:100%; height:100%; border:none; display:block;" allow="autoplay; fullscreen; web-share; gamepad; pointer-lock" allowfullscreen></iframe>
+          <iframe id="mokoriBrawlIframe" src="${BRAWL_EMBED_DEFAULT}" style="width:100%; height:100%; border:none; display:block;" allow="autoplay; fullscreen; web-share; gamepad; pointer-lock" allowfullscreen></iframe>
         </div>
       </div>
     `;
