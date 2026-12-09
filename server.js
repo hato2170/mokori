@@ -19,6 +19,31 @@ const { createIceServersProvider } = require("./lib/turn-ice");
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1);
+
+// ☁️ 帯域オフロード: 動画・音楽・プロキシなど「バイト数が大きいGET応答」だけを別サーバーへ302で逃がす。
+// 例: MEDIA_OFFLOAD_BASE=https://mokori.enzonic.dev を入れると、このサーバーは数バイトの302を返すだけで、
+// 実データは逃がし先が返す（Renderの無料帯域5GBを消費しない）。未設定なら従来どおり自分で処理する。
+// チャット・ログイン・AIなどログイン状態が要るものは逃がさない（Cookieは逃がし先に無いため）。
+const MEDIA_OFFLOAD_BASE = String(process.env.MEDIA_OFFLOAD_BASE || "").trim().replace(/\/+$/, "");
+const MEDIA_OFFLOAD_PATHS = [
+  /^\/api\/music\/(fullfile|stream|full)$/,          // 音楽のフル尺・試聴・ストリーム
+  /^\/api\/proxy\/?$/,                                 // 天才プロキシ本体（ページ・JS・画像すべて）
+  /^\/api\/tube\/(proxy-stream|stream|play|thumb)$/,   // 若雪Tubeの動画・サムネ
+  /^\/api\/tube\/mirror\//                            // Tubeのミラー経由
+];
+if (MEDIA_OFFLOAD_BASE) {
+  app.use((req, res, next) => {
+    if (req.method !== "GET") return next();
+    if (!MEDIA_OFFLOAD_PATHS.some((rx) => rx.test(req.path))) return next();
+    // クエリをそのまま引き継いで逃がし先へ（302なのでブラウザはGETで取り直す）
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      return res.redirect(302, MEDIA_OFFLOAD_BASE + req.originalUrl);
+    } catch (_) {
+      return next();
+    }
+  });
+}
 // 🧯 ずっと返らないリクエストで接続を埋め尽くされないようにする（25秒で打ち切り）
 app.use((req, res, next) => {
   if (req.path.startsWith("/api/proxy") || req.path.startsWith("/api/tube") || req.path.startsWith("/api/music") || req.path.startsWith("/api/ai") || req.path.startsWith("/api/d1/") || req.path.startsWith("/api/admin/d1")) {
@@ -1409,6 +1434,8 @@ app.get("/api/health", (req, res) => {
     // どのコミットが動いているか（デプロイ確認用。Renderが自動で入れる短縮SHA）
     build: String(process.env.RENDER_GIT_COMMIT || "").slice(0, 7),
     firebaseConfigured: Boolean(db && auth),
+    // ☁️ 重い通信の逃がし先（未設定なら null）
+    mediaOffload: MEDIA_OFFLOAD_BASE || null,
     registrationOpen: !isRegistrationDisabled(req),
     maintenance: appSettings.data.maintenance === true,
     dbOk: dbHealth.ok,
