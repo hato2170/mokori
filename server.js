@@ -436,12 +436,16 @@ function rebuildCaches(reason) {
 }
 
 // 🐕 見張り番: 60秒ごとにDBとイベントループの健康を確認して自動復旧する
+//   ⚠ 2026-12-10: 経過時間（正常時でも約6万ms）をそのまま「30秒超え＝詰まり」と
+//   判定していたため、正常稼働中でも毎分キャッシュが全消去されていた。
+//   期待間隔を引いた純粋な遅延（lag）で判定する。
+const WATCHDOG_INTERVAL_MS = 60 * 1000;
 let lastTickAt = Date.now();
 let degradedSince = 0;
 let recoveredAfter = 0;
 setInterval(() => {
   const now = Date.now();
-  const lag = now - lastTickAt;
+  const lag = now - lastTickAt - WATCHDOG_INTERVAL_MS;
   lastTickAt = now;
 
   if (isDbDegraded()) {
@@ -459,14 +463,14 @@ setInterval(() => {
     }
   }
 
-  // イベントループが30秒以上詰まったら、メモリを解放して立て直す
+  // イベントループが（60秒の定刻から）30秒以上遅れたら、メモリを解放して立て直す
   if (lag > 30000) {
-    console.warn(`[Recovery] event loop lag ${lag}ms — shedding caches`);
+    console.warn(`[Recovery] event loop lag ${lag}ms over ${WATCHDOG_INTERVAL_MS}ms tick — shedding caches`);
     memoryChatMessages.clear();
     messageCache.clear();
     if (global.gc) { try { global.gc(); } catch (_) {} }
   }
-}, 60 * 1000).unref?.();
+}, WATCHDOG_INTERVAL_MS).unref?.();
 
 // ====================================================
 // ☁️ D1フォールバックからの自動復帰
