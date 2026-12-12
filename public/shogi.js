@@ -4,6 +4,7 @@
    ・成駒（と、成香、成桂、成銀、馬、竜）
    ・持ち駒・打つ・二歩禁止・打ち歩詰め禁止・行き所のない駒打ち禁止
    ・王手判定・詰み判定
+   ・2026-12-12〜 「王を取ったら勝ち」ルール（詰みを待たない・王手放置も可）
    ・CPU対戦（🟢 弱い / 🟡 普通 / 🔴 強い）
    ・リアルタイムオンライン対戦
    ========================================================================= */
@@ -207,7 +208,9 @@
     return false;
   }
 
-  function getLegalMoves(b, hands, player) {
+  // depth: 打ち歩詰め判定の再帰用。0 = 画面/AI からの通常呼び出し
+  function getLegalMoves(b, hands, player, depth) {
+    const d = depth || 0;
     const legal = [];
 
     // 盤上の移動
@@ -217,26 +220,19 @@
         if (p && p.player === player) {
           const pseudos = getPseudoMoves(b, r, c);
           for (const m of pseudos) {
-            // 2026-12-12: 玉（王）は取れない。本来の将棋では相手玉が取れる前に詰みで終わる。
-            //   取りを許すと盤面から玉が消えて、以後の王手判定が壊れるため明示的に除外する。
-            if (m.capture && m.capture.type === "K") continue;
+            // 2026-12-12: 「王を取ったら勝ち」ルールに変更。
+            //   ・相手玉を取る手も合法手に含める（詰みを待たない）
+            //   ・王手放置・自玉の自殺手の禁止フィルタを外す（相手に玉を取られたら負け）
             const promo = canPromote(p, r, m.toR);
             const force = mustPromote(p, m.toR);
 
-            // 仮想適用
-            const nb = cloneBoard(b);
-            nb[m.toR][m.toC] = { ...p, promoted: force || p.promoted };
-            nb[r][c] = null;
-
-            if (!isKingInCheck(nb, player)) {
-              if (force) {
-                legal.push({ ...m, promote: true, piece: p });
-              } else if (promo) {
-                legal.push({ ...m, promote: false, piece: p });
-                legal.push({ ...m, promote: true, piece: p });
-              } else {
-                legal.push({ ...m, promote: false, piece: p });
-              }
+            if (force) {
+              legal.push({ ...m, promote: true, piece: p });
+            } else if (promo) {
+              legal.push({ ...m, promote: false, piece: p });
+              legal.push({ ...m, promote: true, piece: p });
+            } else {
+              legal.push({ ...m, promote: false, piece: p });
             }
           }
         }
@@ -274,17 +270,17 @@
             if (hasPawn) continue;
           }
 
-          const nb = cloneBoard(b);
-          nb[r][c] = { type: t, player, promoted: false };
-          if (!isKingInCheck(nb, player)) {
-            // 打ち歩詰め判定
-            if (t === "P" && isKingInCheck(nb, 3 - player)) {
-              // 相手に合法手があるか確認
-              const oppMvs = getLegalMoves(nb, hands, 3 - player);
+          // 2026-12-12: 打ち歩詰め判定は「王を取ったら勝ち」ルールではほぼ成立しないため、
+          //   トップレベルの呼び出し（d === 0）で相手玉が盤上にあるときだけ確認する（再帰の暴走防止）。
+          if (t === "P" && d === 0) {
+            const nb = cloneBoard(b);
+            nb[r][c] = { type: t, player, promoted: false };
+            if (isKingInCheck(nb, 3 - player)) {
+              const oppMvs = getLegalMoves(nb, hands, 3 - player, 1);
               if (oppMvs.length === 0) continue; // 打ち歩詰め禁止
             }
-            legal.push({ isDrop: true, pieceType: t, toR: r, toC: c });
           }
+          legal.push({ isDrop: true, pieceType: t, toR: r, toC: c });
         }
       }
     }
@@ -321,6 +317,10 @@
   function pickAiMove(b, hands, player, difficulty) {
     const moves = getLegalMoves(b, hands, player);
     if (moves.length === 0) return null;
+
+    // 2026-12-12: 「王を取ったら勝ち」ルール。取れる手があるなら最優先で王を取る（全難易度共通）。
+    const kingCapture = moves.find(m => m.capture && m.capture.type === "K");
+    if (kingCapture) return kingCapture;
 
     if (difficulty === "easy") {
       // 弱い: ランダム手
@@ -364,6 +364,10 @@
       // 相手の詰み手なら即決定
       const oppLegal = getLegalMoves(nb, nh, 3 - player);
       if (oppLegal.length === 0) return m;
+
+      // 2026-12-12: 「王を取ったら勝ち」ルールでは、自玉を取られる手は即負け。
+      //   強いAIは王手を外す手（自玉を差し出す手）を大きく減点して選ばないようにする。
+      if (oppLegal.some(om => om.capture && om.capture.type === "K")) sc -= 60000;
 
       // 相手の最大反撃を少し差し引く (ミニマックス近似)
       let maxOppResponse = 0;
@@ -755,39 +759,65 @@
     function executeMove(m) {
       playClickSound();
 
+      const mover = turn;
+      let capturedKing = false;
+
       if (m.isDrop) {
-        board[m.toR][m.toC] = { type: m.pieceType, player: turn, promoted: false };
-        hands[turn][m.pieceType]--;
+        board[m.toR][m.toC] = { type: m.pieceType, player: mover, promoted: false };
+        hands[mover][m.pieceType]--;
       } else {
         const piece = board[m.fromR][m.fromC];
         if (m.capture) {
           const capType = m.capture.type;
-          hands[turn][capType] = (hands[turn][capType] || 0) + 1;
+          if (capType === "K") {
+            // 2026-12-12: 王を取ったら勝ち。取った王は持ち駒にはしない。
+            capturedKing = true;
+          } else {
+            hands[mover][capType] = (hands[mover][capType] || 0) + 1;
+          }
         }
         board[m.toR][m.toC] = { ...piece, promoted: m.promote || piece.promoted };
         board[m.fromR][m.fromC] = null;
       }
 
+      turn = 3 - mover;
+
+      // 2026-12-12: 相手玉を取った瞬間に終局（詰みを待たない）。相手・CPUの手番は起動しない。
+      if (capturedKing) {
+        isGameOver = true;
+        const winnerLabel = mover === 1 ? "▲ 先手" : "▽ 後手";
+        const resultText = `🏆 ${winnerLabel}が王を取って勝利！`;
+        const banner = document.getElementById("shogiStatusBanner");
+        if (banner) {
+          banner.textContent = resultText;
+          banner.style.color = "#f59e0b";
+        }
+        render();
+        if (isOnline) {
+          syncOnlineState(m, { isGameOver: true, result: "kingcapture", resultText });
+        }
+        return;
+      }
+
       // 王手音
-      if (isKingInCheck(board, 3 - turn)) {
+      if (isKingInCheck(board, turn)) {
         playCheckSound();
       }
 
-      // 詰み判定
-      const oppLegal = getLegalMoves(board, hands, 3 - turn);
+      // 詰み判定（相手の合法手が0）
+      const oppLegal = getLegalMoves(board, hands, turn);
       let checkmateText = "";
       if (oppLegal.length === 0) {
         isGameOver = true;
-        const winner = turn === 1 ? "▲ 先手" : "▽ 後手";
-        checkmateText = `🎉 詰み！${winner}の勝ちです！`;
+        const winnerLabel = mover === 1 ? "▲ 先手" : "▽ 後手";
+        checkmateText = `🎉 詰み！${winnerLabel}の勝ちです！`;
         document.getElementById("shogiStatusBanner").textContent = checkmateText;
       }
 
-      turn = 3 - turn;
       render();
 
       if (isOnline) {
-        syncOnlineState(m, checkmateText ? { result: "checkmate", resultText: checkmateText } : undefined);
+        syncOnlineState(m, checkmateText ? { isGameOver: true, result: "checkmate", resultText: checkmateText } : undefined);
       } else if (!isGameOver && turn === 2) {
         // CPU 手番
         setTimeout(runCpuTurn, 500);
