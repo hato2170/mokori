@@ -3627,6 +3627,13 @@ app.post("/api/games/rooms/:roomId/update", requireLogin, async (req, res) => {
   const room = await loadRoom(roomId);
   if (!room) return res.status(404).json({ error: "ルームが見つかりません。" });
 
+  // 2026-12-12: ログインしているだけで他部屋の状態を書き換えられていた。
+  //   対局に参加している人（players に自分がいる）だけが更新できるようにする。
+  const isParticipant = (room.players || []).some((p) => p && p.uid === myUid);
+  if (!isParticipant) {
+    return res.status(403).json({ error: "この部屋の参加者ではありません。", notParticipant: true });
+  }
+
   if (req.body.state) {
     room.state = {
       ...(room.state || {}),

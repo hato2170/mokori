@@ -61,13 +61,16 @@
     const b = Array(9).fill(null).map(() => Array(9).fill(null));
     const back = ["L", "N", "S", "G", "K", "G", "S", "N", "L"];
     back.forEach((t, c) => { b[0][c] = { type: t, player: 2, promoted: false }; });
-    b[1][1] = { type: "B", player: 2, promoted: false };
-    b[1][7] = { type: "R", player: 2, promoted: false };
+    // 2026-12-07: 飛車と角が逆だったのを修正（後手: 8二=角 → 2二=飛 に正す）
+    //   後手から見て右が飛（b[1][7]=2二）、左が角（b[1][1]=8二）
+    b[1][1] = { type: "R", player: 2, promoted: false };
+    b[1][7] = { type: "B", player: 2, promoted: false };
     for (let c = 0; c < 9; c++) b[2][c] = { type: "P", player: 2, promoted: false };
 
     for (let c = 0; c < 9; c++) b[6][c] = { type: "P", player: 1, promoted: false };
-    b[7][1] = { type: "R", player: 1, promoted: false };
-    b[7][7] = { type: "B", player: 1, promoted: false };
+    // 2026-12-07: 飛車と角が逆だったのを修正（先手: 8八=角 b[7][1] / 2八=飛 b[7][7]）
+    b[7][1] = { type: "B", player: 1, promoted: false };
+    b[7][7] = { type: "R", player: 1, promoted: false };
     back.forEach((t, c) => { b[8][c] = { type: t, player: 1, promoted: false }; });
     return b;
   }
@@ -214,6 +217,9 @@
         if (p && p.player === player) {
           const pseudos = getPseudoMoves(b, r, c);
           for (const m of pseudos) {
+            // 2026-12-12: 玉（王）は取れない。本来の将棋では相手玉が取れる前に詰みで終わる。
+            //   取りを許すと盤面から玉が消えて、以後の王手判定が壊れるため明示的に除外する。
+            if (m.capture && m.capture.type === "K") continue;
             const promo = canPromote(p, r, m.toR);
             const force = mustPromote(p, m.toR);
 
@@ -491,6 +497,7 @@
     document.getElementById("shogiResignBtn")?.addEventListener("click", resign);
 
     function resetGame() {
+      if (isOnline && !isGameOver && !confirm("盤面を最初からやり直しますか？（相手の画面にもリセットが反映されます）")) return;
       board = createBoard();
       hands = { 1: { P: 0, L: 0, N: 0, S: 0, G: 0, B: 0, R: 0 }, 2: { P: 0, L: 0, N: 0, S: 0, G: 0, B: 0, R: 0 } };
       turn = 1;
@@ -499,6 +506,10 @@
       isGameOver = false;
       pendingPromoMove = null;
       render();
+      // 2026-12-12: リセットも相手側へ共有する（以前は手元だけだった）
+      if (isOnline) {
+        syncOnlineState({ type: "reset" }, { isGameOver: false, result: null, resultText: "" });
+      }
     }
 
     function resign() {
@@ -506,8 +517,23 @@
       if (!confirm("本当に投了しますか？")) return;
       isGameOver = true;
       const winner = 3 - myRole;
-      document.getElementById("shogiStatusBanner").textContent = `🏳️ 投了しました。${winner === 1 ? "▲ 先手" : "▽ 後手"}の勝ちです！`;
+      const winnerLabel = winner === 1 ? "▲ 先手" : "▽ 後手";
+      const meLabel = myRole === 1 ? "▲ 先手" : "▽ 後手";
+      const banner = document.getElementById("shogiStatusBanner");
+      if (banner) {
+        banner.textContent = `🏳️ 投了しました。${winnerLabel}の勝ちです！`;
+        banner.style.color = "#f59e0b";
+      }
       render();
+      // 2026-12-12: 投了が相手に伝わらない不具合を修正（結果を state に乗せて共有）
+      if (isOnline) {
+        syncOnlineState(null, {
+          isGameOver: true,
+          result: "resign",
+          resignedBy: myRole,
+          resultText: `${meLabel} が投了しました。${winnerLabel}の勝ちです！`
+        });
+      }
     }
 
     // 盤面描画
@@ -749,17 +775,19 @@
 
       // 詰み判定
       const oppLegal = getLegalMoves(board, hands, 3 - turn);
+      let checkmateText = "";
       if (oppLegal.length === 0) {
         isGameOver = true;
         const winner = turn === 1 ? "▲ 先手" : "▽ 後手";
-        document.getElementById("shogiStatusBanner").textContent = `🎉 詰み！${winner}の勝ちです！`;
+        checkmateText = `🎉 詰み！${winner}の勝ちです！`;
+        document.getElementById("shogiStatusBanner").textContent = checkmateText;
       }
 
       turn = 3 - turn;
       render();
 
       if (isOnline) {
-        syncOnlineState(m);
+        syncOnlineState(m, checkmateText ? { result: "checkmate", resultText: checkmateText } : undefined);
       } else if (!isGameOver && turn === 2) {
         // CPU 手番
         setTimeout(runCpuTurn, 500);
@@ -779,17 +807,16 @@
     }
 
     // オンライン同期
-    async function syncOnlineState(lastMove) {
+    async function syncOnlineState(lastMove, extra) {
       if (!roomCode) return;
+      const payload = Object.assign({ board, hands, turn, isGameOver, lastMove }, extra || {});
       try {
         if (options.onSendMove) {
-          options.onSendMove({ board, hands, turn, isGameOver, lastMove });
+          options.onSendMove(payload);
         } else if (window.api) {
           await window.api(`/api/games/rooms/${roomCode}/update`, {
             method: "POST",
-            body: JSON.stringify({
-              state: { board, hands, turn, isGameOver, lastMove }
-            })
+            body: JSON.stringify({ state: payload })
           });
         }
       } catch (err) {
@@ -805,6 +832,14 @@
       if (state.turn) turn = state.turn;
       if (state.isGameOver !== undefined) isGameOver = state.isGameOver;
       render();
+      // 投了・詰みの結果は「誰の勝ちか」まで相手側に出す（render は isGameOver 中はバナーを触らない）
+      if (state.isGameOver && state.resultText) {
+        const banner = document.getElementById("shogiStatusBanner");
+        if (banner) {
+          banner.textContent = state.result === "resign" ? `🏳️ ${state.resultText}` : state.resultText;
+          banner.style.color = state.result === "resign" ? "#f59e0b" : "#38bdf8";
+        }
+      }
     };
 
     window._stopShogi = function () {

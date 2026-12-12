@@ -1575,10 +1575,33 @@
     wrap.addEventListener("touchcancel", endMultiTouch, { passive: false });
   }
 
-  // クリーンアップ
+  // 2026-12-12: 3DのGPUリソースを確実に解放する（brawl3d.js と同じ理由。
+  //   canvas を外すだけでは geometry / material / texture / WebGLRenderer が残り、
+  //   起動と終了を繰り返すほど重くなる）。
+  function disposeFortniteObject(root) {
+    if (!root || !root.traverse) return;
+    root.traverse((node) => {
+      if (node.geometry && node.geometry.dispose) {
+        try { node.geometry.dispose(); } catch (_) {}
+      }
+      const mats = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
+      mats.forEach((m) => {
+        if (!m) return;
+        Object.keys(m).forEach((key) => {
+          const v = m[key];
+          if (v && v.isTexture && v.dispose) {
+            try { v.dispose(); } catch (_) {}
+          }
+        });
+        if (m.dispose) { try { m.dispose(); } catch (_) {} }
+      });
+    });
+  }
+
+  // クリーンアップ（GPUリソース・ループ・タイマー・入力・リサイズ監視）
   window.stopFortnite3DGame = function () {
     gameRunning = false;
-    if (animId) cancelAnimationFrame(animId);
+    if (animId) { cancelAnimationFrame(animId); animId = null; }
     if (stormInterval) clearInterval(stormInterval);
     stormInterval = null;
     window.onkeydown = null;
@@ -1593,9 +1616,31 @@
       window._fnResizeObserver = null;
     }
 
-    if (renderer && renderer.domElement && renderer.domElement.parentElement) {
-      renderer.domElement.parentElement.removeChild(renderer.domElement);
+    if (scene) {
+      disposeFortniteObject(scene);
+      if (scene.clear) { try { scene.clear(); } catch (_) {} }
     }
+    if (renderer) {
+      try { renderer.dispose(); } catch (_) {}
+      if (renderer.domElement && renderer.domElement.parentElement) {
+        renderer.domElement.parentElement.removeChild(renderer.domElement);
+      }
+      try { if (renderer.forceContextLoss) renderer.forceContextLoss(); } catch (_) {}
+    }
+
+    scene = null;
+    camera = null;
+    renderer = null;
+    player = null;
+    bots = [];
+    bullets = [];
+    structures = [];
+    trees = [];
+    rocks = [];
+    chests = [];
+    particles = [];
+    damageNumbers = [];
+    stormCylinder = null;
   };
 
 })();

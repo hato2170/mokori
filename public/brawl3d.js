@@ -1065,18 +1065,64 @@
     }
   }
 
-  // クリーンアップ
+  // 2026-12-12: 3DのGPUリソースを確実に解放する。
+  //   以前は canvas を DOM から外すだけで、geometry / material / texture /
+  //   WebGLRenderer を dispose していなかったため、再戦や画面の出入りを
+  //   繰り返すと WebGL コンテキストとGPUメモリが残り、動作が重くなっていた。
+  function dispose3DObject(root) {
+    if (!root || !root.traverse) return;
+    root.traverse((node) => {
+      if (node.geometry && node.geometry.dispose) {
+        try { node.geometry.dispose(); } catch (_) {}
+      }
+      const mats = node.material ? (Array.isArray(node.material) ? node.material : [node.material]) : [];
+      mats.forEach((m) => {
+        if (!m) return;
+        Object.keys(m).forEach((key) => {
+          const v = m[key];
+          if (v && v.isTexture && v.dispose) {
+            try { v.dispose(); } catch (_) {}
+          }
+        });
+        if (m.dispose) { try { m.dispose(); } catch (_) {} }
+      });
+    });
+  }
+
+  // クリーンアップ（GPUリソース・ループ・タイマー・入力）
   window.stop3DBrawlGame = function () {
     gameRunning = false;
-    if (animId) cancelAnimationFrame(animId);
+    if (animId) { cancelAnimationFrame(animId); animId = null; }
     if (countdownTimer) clearInterval(countdownTimer);
     countdownTimer = null;
     window.onkeydown = null;
     window.onkeyup = null;
 
-    if (renderer && renderer.domElement && renderer.domElement.parentElement) {
-      renderer.domElement.parentElement.removeChild(renderer.domElement);
+    if (scene) {
+      dispose3DObject(scene);
+      if (scene.clear) { try { scene.clear(); } catch (_) {} }
     }
+    if (renderer) {
+      try { renderer.dispose(); } catch (_) {}
+      if (renderer.domElement && renderer.domElement.parentElement) {
+        renderer.domElement.parentElement.removeChild(renderer.domElement);
+      }
+      // コンテキストを明示的に手放す（ブラウザの同時WebGL数上限対策）
+      try { if (renderer.forceContextLoss) renderer.forceContextLoss(); } catch (_) {}
+    }
+
+    scene = null;
+    camera = null;
+    renderer = null;
+    player = null;
+    brawlers = [];
+    bullets = [];
+    gems = [];
+    obstacles = [];
+    bushes = [];
+    debris = [];
+    gemMine = null;
+    countdownTeam = null;
   };
 
 })();
