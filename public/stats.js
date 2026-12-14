@@ -19,25 +19,26 @@
   // ---------- 見た目（1回だけ注入） ----------
   var CSS = [
     ".stats-mount{display:block;}",
-    ".stats-mount[data-align='center'] .mk-stats{justify-content:center;}",
-    ".stats-mount[data-align='start'] .mk-stats{justify-content:flex-start;padding:8px 14px 2px;}",
-    ".mk-stats{display:flex;flex-wrap:wrap;gap:7px;align-items:center;font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;}",
-    ".mk-pill{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;",
-    "background:linear-gradient(135deg,rgba(255,255,255,.78),rgba(255,255,255,.42));",
-    "border:1px solid rgba(255,255,255,.8);color:#56564e;font-size:12px;line-height:1;white-space:nowrap;",
-    "box-shadow:0 4px 14px rgba(66,66,57,.07),inset 0 1px 0 rgba(255,255,255,.95);",
-    "backdrop-filter:blur(14px) saturate(180%);-webkit-backdrop-filter:blur(14px) saturate(180%);",
-    "-webkit-backdrop-filter:blur(14px) saturate(180%);transition:transform .25s ease,box-shadow .25s ease;}",
-    ".mk-pill b{font-weight:700;font-size:13px;color:#2f2f2a;font-variant-numeric:tabular-nums;display:inline-block;}",
-    ".mk-pill.online{border-color:rgba(34,197,94,.38);",
-    "background:linear-gradient(135deg,rgba(240,253,244,.92),rgba(255,255,255,.5));color:#15803d;}",
-    ".mk-pill.online b{color:#166534;}",
-    ".mk-dot{position:relative;width:8px;height:8px;border-radius:50%;background:#22c55e;flex:0 0 auto;",
+    ".stats-mount[data-align='start'] .mk-stats{margin:8px 14px 2px;}",
+    ".mk-stats{display:flex;align-items:stretch;border-radius:16px;overflow:hidden;",
+    "background:linear-gradient(135deg,rgba(255,255,255,.8),rgba(255,255,255,.42));",
+    "border:1px solid rgba(255,255,255,.85);",
+    "box-shadow:0 6px 18px rgba(66,66,57,.07),inset 0 1px 0 rgba(255,255,255,.95);",
+    "backdrop-filter:blur(16px) saturate(180%);-webkit-backdrop-filter:blur(16px) saturate(180%);",
+    "font-family:-apple-system,BlinkMacSystemFont,'Hiragino Sans','Noto Sans JP',sans-serif;}",
+    ".mk-item{flex:1 1 0;min-width:0;padding:8px 4px 9px;text-align:center;display:flex;flex-direction:column;gap:3px;align-items:center;justify-content:center;}",
+    ".mk-item + .mk-item{border-left:1px solid rgba(66,66,57,.08);}",
+    ".mk-label{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;line-height:1;color:#8b8b82;letter-spacing:.2px;white-space:nowrap;}",
+    ".mk-value{display:inline-flex;align-items:baseline;gap:2px;line-height:1;white-space:nowrap;}",
+    ".mk-value b{font-weight:700;font-size:15px;color:#2f2f2a;font-variant-numeric:tabular-nums;display:inline-block;}",
+    ".mk-value small{font-size:9.5px;color:#9b9b92;font-weight:600;}",
+    ".mk-item.online .mk-value b{color:#16a34a;}",
+    ".mk-dot{position:relative;width:7px;height:7px;border-radius:50%;background:#22c55e;flex:0 0 auto;",
     "box-shadow:0 0 0 0 rgba(34,197,94,.55);animation:mkPulse 1.9s ease-out infinite;}",
-    "@keyframes mkPulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.5);}70%{box-shadow:0 0 0 9px rgba(34,197,94,0);}100%{box-shadow:0 0 0 0 rgba(34,197,94,0);}}",
+    "@keyframes mkPulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.5);}70%{box-shadow:0 0 0 8px rgba(34,197,94,0);}100%{box-shadow:0 0 0 0 rgba(34,197,94,0);}}",
     ".mk-bump{animation:mkBump .5s ease;}",
     "@keyframes mkBump{0%{transform:translateY(0);opacity:1;}35%{transform:translateY(-3px);opacity:.45;}100%{transform:translateY(0);opacity:1;}}",
-    "@media (max-width:380px){.mk-pill{padding:6px 10px;font-size:11.5px;}.mk-pill b{font-size:12.5px;}}",
+    "@media (max-width:360px){.mk-label{font-size:9.5px;}.mk-value b{font-size:13.5px;}.mk-item{padding:7px 3px 8px;}}",
     "@media (prefers-reduced-motion:reduce){.mk-dot{animation:none;}.mk-bump{animation:none;}}"
   ].join("");
 
@@ -53,11 +54,18 @@
   wrap.setAttribute("aria-live", "polite");
   wrap.setAttribute("aria-label", "いま見ている人と訪問回数");
   wrap.innerHTML =
-    '<span class="mk-pill online" title="直近45秒以内にこのサイトを見ている人">' +
-      '<span class="mk-dot" aria-hidden="true"></span>今見てる人 <b data-stat="online">–</b>人' +
-    "</span>" +
-    '<span class="mk-pill" title="これまでの訪問回数">👀 累計 <b data-stat="total">–</b>回</span>' +
-    '<span class="mk-pill" title="今日（日本時間）の訪問回数">📅 今日 <b data-stat="today">–</b>回</span>';
+    '<div class="mk-item online" title="直近45秒以内にこのサイトを見ている人">' +
+      '<span class="mk-label"><span class="mk-dot" aria-hidden="true"></span>今見てる人</span>' +
+      '<span class="mk-value"><b data-stat="online">–</b><small>人</small></span>' +
+    "</div>" +
+    '<div class="mk-item" title="これまでの訪問回数">' +
+      '<span class="mk-label">👀 累計</span>' +
+      '<span class="mk-value"><b data-stat="total">–</b><small>回</small></span>' +
+    "</div>" +
+    '<div class="mk-item" title="今日（日本時間）の訪問回数">' +
+      '<span class="mk-label">📅 今日</span>' +
+      '<span class="mk-value"><b data-stat="today">–</b><small>回</small></span>' +
+    "</div>";
   mount.appendChild(wrap);
 
   var nums = {
