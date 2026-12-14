@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
   <script src="/pwa.js" defer></script>
+  <script src="/stats.js?v=20261214_1" defer></script>
 
   <title>mokori - トーク</title>
   <link rel="stylesheet" href="/games.css">
@@ -1132,6 +1133,9 @@
         <button class="icon-btn hidden" id="adminBtn" title="管理画面" onclick="location.href='/admin.html'" style="font-size:16px;">👑</button>
       </div>
     </div>
+
+    <!-- 📊 今見てる人・訪問者カウンター（ヘッダー下に馴染ませる） -->
+    <div id="statsMount" class="stats-mount" data-align="start"></div>
 
     <!-- ⚡ LINE風 クイック機能バー (横スクロール対応・崩れゼロ) -->
     <div class="quick-apps-bar" style="display:flex; gap:6px; padding:8px 14px 10px; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none;">

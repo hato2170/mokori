@@ -208,6 +208,24 @@ try {
 }
 
 // ====================================================
+// 📊 訪問者カウンター＆オンライン人数
+//   ・「今見てる人」= 直近45秒以内にハートビートが来た人の数（メモリ上）
+//   ・「累計」「今日」= 訪問の回数（メモリ上で数え、Firestoreへは45秒に1回だけ保存）
+//   ・Firestoreの無料枠（1日5万読み取り）を圧迫しないよう、読み込みは起動時の1回だけ。
+//   ・FIREBASE_SERVICE_ACCOUNT が無い環境でもメモリだけで動く（db=null でフォールバック）。
+//   ・日付の区切りは日本時間（Asia/Tokyo）。実装は lib/stats-counter.js。
+// ====================================================
+const { createStatsCounter, isValidVisitorId: isValidStatsVisitorId } = require("./lib/stats-counter");
+const statsCounter = createStatsCounter({
+  getDb: () => db || null,
+  log: (msg) => console.log(msg)
+});
+// 起動時に1回だけ読み込んで、保存タイマーを回す（失敗してもメモリで続行）
+statsCounter.load()
+  .catch((e) => console.warn("[stats] load error:", e && e.message))
+  .finally(() => statsCounter.start());
+
+// ====================================================
 // 🤝 AI中継(/api/ai)のログイン確認
 //   ・mokori本体のログイン（mokori-by-riona-iwakami）に加えて、
 //     なかまの myyajuu（schoolsns-9d994）のログインでもAIを使えるようにする。
@@ -1466,6 +1484,8 @@ app.get("/api/health", (req, res) => {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 10)
       .reduce((acc, [k, v]) => { acc[k] = v; return acc; }, {}),
+    // 📊 訪問者カウンター（今見てる人数・累計・今日）
+    stats: statsCounter.status(),
     serverTime: new Date().toISOString()
   });
 });
@@ -1496,6 +1516,95 @@ app.get("/api/config", async (req, res) => {
     statusUpdatedAt: settings.statusUpdatedAt || 0,
     serverTime: new Date().toISOString()
   });
+});
+
+// ====================================================
+// 📊 訪問者カウンター（公開・ログイン不要）
+//   ログイン前の index.html でも「今見てる人／累計／今日」を出したいので、
+//   この2つだけは認証を掛けない。代わりに軽い防御を入れる：
+//     ・visitorId の形チェック（英数-_ の6〜64文字）
+//     ・IPごとの回数制限（ハートビート20秒 + 画面移動を十分に許す範囲）
+//     ・数字はサーバー側でしか増やさない（クライアントから任意の値を送れない）
+// ====================================================
+function allowStatsCors(req, res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Cache-Control", "no-store");
+}
+
+// IPごとの簡易レート制限（メモリ1分窓）
+const statsRateBuckets = new Map();
+function statsRateLimit(req, res, limitPerMinute) {
+  const ip = String(req.ip || (req.headers["x-forwarded-for"] || "") || "unknown").split(",")[0].trim();
+  const t = Date.now();
+  let bucket = statsRateBuckets.get(ip);
+  if (!bucket || t - bucket.at > 60000) {
+    bucket = { at: t, n: 0 };
+    statsRateBuckets.set(ip, bucket);
+  }
+  bucket.n += 1;
+  if (statsRateBuckets.size > 5000) statsRateBuckets.clear(); // メモリ保護
+  if (bucket.n > limitPerMinute) {
+    res.setHeader("Retry-After", "30");
+    res.status(429).json({ ok: false, error: "リクエストが多すぎます。少し待ってからもう一度試してね。" });
+    return false;
+  }
+  return true;
+}
+
+function statsVisitorIdFrom(req) {
+  const fromBody = req.body && typeof req.body.visitorId === "string" ? req.body.visitorId : "";
+  const fromQuery = typeof req.query.visitorId === "string" ? req.query.visitorId : "";
+  const fromQueryId = typeof req.query.id === "string" ? req.query.id : "";
+  return String(fromBody || fromQuery || fromQueryId || "").trim();
+}
+
+function statsPayload(snap) {
+  return {
+    ok: true,
+    onlineCount: snap.onlineCount,
+    totalVisits: snap.totalVisits,
+    todayVisits: snap.todayVisits,
+    date: snap.date
+  };
+}
+
+app.options(["/api/stats/presence", "/api/stats/leave"], (req, res) => {
+  allowStatsCors(req, res);
+  res.status(204).end();
+});
+
+// いまの数字を読むだけ（画面を開いた直後の表示用）
+app.get("/api/stats/presence", (req, res) => {
+  allowStatsCors(req, res);
+  if (!statsRateLimit(req, res, 240)) return;
+  return res.json(statsPayload(statsCounter.snapshot()));
+});
+
+// ハートビート＆訪問（visit:true のときだけ累計・今日に加算）
+app.post("/api/stats/presence", (req, res) => {
+  allowStatsCors(req, res);
+  if (!statsRateLimit(req, res, 120)) return;
+  const visitorId = statsVisitorIdFrom(req);
+  if (!isValidStatsVisitorId(visitorId)) {
+    return res.status(400).json({ ok: false, error: "visitorId が不正です。" });
+  }
+  const visit = Boolean(req.body && req.body.visit === true);
+  const snap = statsCounter.touch(visitorId, visit);
+  return res.json(statsPayload(snap));
+});
+
+// ページを離れたとき（navigator.sendBeacon など）に、その人をすぐ外す
+//   sendBeacon は text/plain しか送れないことがあるため、?id= での受け取りも許可する。
+app.post("/api/stats/leave", (req, res) => {
+  allowStatsCors(req, res);
+  if (!statsRateLimit(req, res, 120)) return;
+  const visitorId = statsVisitorIdFrom(req);
+  if (!isValidStatsVisitorId(visitorId)) {
+    return res.status(400).json({ ok: false, error: "visitorId が不正です。" });
+  }
+  return res.json(statsPayload(statsCounter.leave(visitorId)));
 });
 
 // 📢 緊急お知らせのフェイルオーバー
@@ -5134,6 +5243,24 @@ process.on("unhandledRejection", (reason) => {
 process.on("uncaughtException", (error) => {
   noteCrash("Uncaught Exception", error && (error.stack || error.message || String(error)));
 });
+
+// 📊 停止・再デプロイの前に、訪問者カウンターの未保存分を書き出す
+//   （Renderはデプロイ時にSIGTERMを送る。待たれても数秒なので短く区切る）
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  try {
+    process.on(sig, () => {
+      try {
+        statsCounter.stop();
+        Promise.resolve(statsCounter.save(true)).catch(() => {}).finally(() => process.exit(0));
+        // 保存が返らないときも、デプロイを止めないように最大3秒で終了
+        const t = setTimeout(() => process.exit(0), 3000);
+        if (t.unref) t.unref();
+      } catch (_) {
+        process.exit(0);
+      }
+    });
+  } catch (_) {}
+}
 
 
 function isBlockedHost(host) {
