@@ -1576,16 +1576,18 @@ app.options(["/api/stats/presence", "/api/stats/leave"], (req, res) => {
 });
 
 // いまの数字を読むだけ（画面を開いた直後の表示用）
+//   ・学校など1つの回線（NAT）をクラス全員で共有すると、同じIPで何十タブ分の
+//     ハートビートが来る。正当な利用を切らないように、IPごとの上限は大きめ（600回/分）。
 app.get("/api/stats/presence", (req, res) => {
   allowStatsCors(req, res);
-  if (!statsRateLimit(req, res, 240)) return;
+  if (!statsRateLimit(req, res, 600)) return;
   return res.json(statsPayload(statsCounter.snapshot()));
 });
 
 // ハートビート＆訪問（visit:true のときだけ累計・今日に加算）
 app.post("/api/stats/presence", (req, res) => {
   allowStatsCors(req, res);
-  if (!statsRateLimit(req, res, 120)) return;
+  if (!statsRateLimit(req, res, 600)) return;
   const visitorId = statsVisitorIdFrom(req);
   if (!isValidStatsVisitorId(visitorId)) {
     return res.status(400).json({ ok: false, error: "visitorId が不正です。" });
@@ -1599,7 +1601,7 @@ app.post("/api/stats/presence", (req, res) => {
 //   sendBeacon は text/plain しか送れないことがあるため、?id= での受け取りも許可する。
 app.post("/api/stats/leave", (req, res) => {
   allowStatsCors(req, res);
-  if (!statsRateLimit(req, res, 120)) return;
+  if (!statsRateLimit(req, res, 600)) return;
   const visitorId = statsVisitorIdFrom(req);
   if (!isValidStatsVisitorId(visitorId)) {
     return res.status(400).json({ ok: false, error: "visitorId が不正です。" });
