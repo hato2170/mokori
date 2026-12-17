@@ -1612,7 +1612,7 @@ app.post("/api/stats/leave", (req, res) => {
 // 📢 緊急お知らせのフェイルオーバー
 //   mokori01 が落ちているあいだもお知らせを出せるように、mokori-admin が同じ内容を持っている。
 //   このページ（とアプリ）は同じドメインの /api/notice を読むだけでよい（CORSエラーを出さないため）。
-const ADMIN_NOTICE_BASE = (process.env.MOKORI_ADMIN_BASE || "https://mokori-admin.onrender.com").replace(/\/+$/, "");
+const ADMIN_NOTICE_BASE = (process.env.MOKORI_ADMIN_BASE || "https://mokori-admin-h35s.onrender.com").replace(/\/+$/, "");
 let adminNoticeCache = { at: 0, data: null };
 app.options("/api/notice", (req, res) => { allowStatusCors(req, res); res.status(204).end(); });
 app.get("/api/notice", async (req, res) => {

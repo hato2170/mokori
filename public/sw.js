@@ -9,9 +9,9 @@
        POST等のGET以外、大きすぎるファイル
    ・本体が落ちている間も「画面」だけは開けるようにする（オフライン案内）
    ============================================================ */
-const VERSION = "mokori-sw-v7-2026-12-07";
+const VERSION = "mokori-sw-v8-2026-12-17";
 const CACHE = "mokori-" + VERSION;
-const ADMIN_NOTICE_URL = "https://mokori-admin.onrender.com/api/notice";
+const ADMIN_NOTICE_URL = "https://mokori-admin-h35s.onrender.com/api/notice";
 
 const PRECACHE = [
   "/chat.html",

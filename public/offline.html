@@ -67,7 +67,7 @@
     // もこりが落ちていても読める「緊急お知らせ」（mokori-admin）を先に読む
     //   ※ 通信自体が死んでいる場合は、Service Worker が保存した最後の内容を出す
     (async function () {
-      const ADMIN = "https://mokori-admin.onrender.com/api/notice";
+      const ADMIN = "https://mokori-admin-h35s.onrender.com/api/notice";
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);

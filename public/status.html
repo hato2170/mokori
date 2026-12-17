@@ -158,7 +158,7 @@
     mokori02: "https://mokori02.onrender.com",
     filterexit: "https://filterexit.onrender.com",
     // もこりが落ちていても読める「緊急お知らせ」の置き場所
-    admin: "https://mokori-admin.onrender.com"
+    admin: "https://mokori-admin-h35s.onrender.com"
   };
 
   const state = { running: false, services: {}, health: null, config: null, adminNotice: null, checkedAt: null };
@@ -554,7 +554,8 @@
     // もこり本体が落ちていて代理も読めないときは、mokori-admin を直接読む（失敗しても画面は止めない）
     if (!adm.body && (h.status === 0 || adm.status === 0)) {
       try {
-        const direct = await probe(B.admin + "/api/notice", { json: true, timeout: 8000, mode: "no-cors" });
+        //   mokori-admin は Access-Control-Allow-Origin: * を返すので、CORSのまま中身まで読める
+        const direct = await probe(B.admin + "/api/notice", { json: true, timeout: 8000 });
         if (direct.body) state.adminNotice = direct.body;
       } catch (_) {}
     }
