@@ -1518,6 +1518,40 @@ app.get("/api/config", async (req, res) => {
   });
 });
 
+// ☀️ 天気中継（Open-Meteo をサーバー側で取得して返す）
+//   旧Android端末（dtab d-02H など）は api.open-meteo.com への直接HTTPSが
+//   証明書/通信の都合で失敗することがあるため、自ドメイン経由で読めるようにする。
+//   公開情報だけなので CORS は * 、10分キャッシュ付き。
+let weatherRelayCache = { key: "", at: 0, data: null };
+app.get("/api/weather", async (req, res) => {
+  allowStatusCors(req, res);
+  const lat = Number(req.query.lat || 35.33);
+  const lon = Number(req.query.lon || 139.40);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    return res.status(400).json({ error: "bad_coordinates" });
+  }
+  const key = lat.toFixed(2) + "," + lon.toFixed(2);
+  const now = Date.now();
+  if (weatherRelayCache.data && weatherRelayCache.key === key && now - weatherRelayCache.at < 10 * 60 * 1000) {
+    return res.json(weatherRelayCache.data);
+  }
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FTokyo`;
+    const upstream = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!upstream.ok) {
+      if (weatherRelayCache.data && weatherRelayCache.key === key) return res.json(weatherRelayCache.data);
+      return res.status(502).json({ error: "weather_upstream_" + upstream.status });
+    }
+    const data = await upstream.json();
+    weatherRelayCache = { key, at: now, data };
+    return res.json(data);
+  } catch (err) {
+    if (weatherRelayCache.data && weatherRelayCache.key === key) return res.json(weatherRelayCache.data);
+    return res.status(502).json({ error: "weather_fetch_failed" });
+  }
+});
+app.options("/api/weather", (req, res) => { allowStatusCors(req, res); res.status(204).end(); });
+
 // ====================================================
 // 📊 訪問者カウンター（公開・ログイン不要）
 //   ログイン前の index.html でも「今見てる人／累計／今日」を出したいので、
