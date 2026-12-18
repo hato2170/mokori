@@ -4581,6 +4581,23 @@ app.get("/api/music/fullfile", async (req, res) => {
       return res.status(502).json({ ok: false, error: String(err && err.message || err).slice(0, 150) });
     }
   }
+  // Bilibili は未キャッシュなら全体ダウンロードを待たず、CDN からそのまま流す
+  // （最初の音が届くまで 27秒かかった例があったため。Range はそのまま引き継ぐ）。
+  if (src === "bilibili") {
+    try {
+      const mod = require("./lib/music-full");
+      if (typeof mod.bilibiliStreamResponse === "function") {
+        const handled = await mod.bilibiliStreamResponse(id, req, res);
+        if (handled) return;
+      }
+    } catch (e) {
+      if (!res.headersSent) {
+        console.warn("bilibili stream fallback:", String(e && e.message || e).slice(0, 120));
+      } else {
+        return;
+      }
+    }
+  }
   try {
     const mod = require("./lib/music-full");
     const info = src === "audius" ? await mod.audiusFile(id)
