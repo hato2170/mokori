@@ -3525,35 +3525,49 @@ function normalizeRoom(room) {
 }
 
 async function saveRoom(roomId, room) {
+  if (db) {
+    await dbWrite("games.save", () => db.collection("game_rooms").doc(roomId).set(room, { merge: true }));
+  }
   memoryGameRooms.set(roomId, room);
-  if (db) dbWrite("games.save", () => db.collection("game_rooms").doc(roomId).set(room, { merge: true })).catch(() => {});
 }
 
 async function loadRoom(roomId) {
-  let room = memoryGameRooms.get(roomId);
-  if (!room && db) {
+  if (db) {
     try {
       const snap = await dbRead("games.load", () => db.collection("game_rooms").doc(roomId).get());
       if (snap.exists) {
-        room = snap.data();
+        const room = normalizeRoom(snap.data());
         memoryGameRooms.set(roomId, room);
+        return room;
       }
+      memoryGameRooms.delete(roomId);
+      return null;
     } catch (_) {
-      // DBからも読めないときは「部屋なし」として扱う（呼び出し側で404/新規作成）
+      // Firestoreが一時的に読めない場合は、そのプロセスに残る最新値を使う。
     }
   }
-  return normalizeRoom(room);
+  return normalizeRoom(memoryGameRooms.get(roomId));
 }
 
 // 部屋一覧（待合室に表示する公開ルーム）
 app.get("/api/games/lobby", requireLogin, async (req, res) => {
   const now = Date.now();
   const rooms = [];
+  let roomEntries = Array.from(memoryGameRooms.entries());
+  if (db) {
+    try {
+      const snapshot = await dbRead("games.lobby", () => db.collection("game_rooms").where("status", "==", "waiting").get());
+      roomEntries = snapshot.docs.map((doc) => [doc.id, doc.data()]);
+      for (const [roomId, raw] of roomEntries) memoryGameRooms.set(roomId, raw);
+    } catch (_) {
+      // Firestoreが一時的に読めない場合は、プロセス内の待機部屋で一覧を返す。
+    }
+  }
   // 退会・削除済みのアカウントが作った部屋は出さない（ゴースト部屋の掃除）
   //   ・名前キャッシュはメモリ上なので読み取りは増えない。
   const names = await getUserNamesMap().catch(() => null);
   const knownNames = names && names.size > 0 ? names : null;
-  for (const [roomId, raw] of memoryGameRooms.entries()) {
+  for (const [roomId, raw] of roomEntries) {
     const room = normalizeRoom(raw);
     if (!room) continue;
     if (room.isPrivate === true) continue;
@@ -3592,7 +3606,7 @@ app.post("/api/games/rooms", requireLogin, async (req, res) => {
   }
   const isPrivate = (req.body && req.body.isPrivate) === true;
   const username = String((req.body && req.body.username) || req.user.name || "プレイヤー").slice(0, 20);
-  const roomId = gameType + "_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+  const roomId = gameType + "_" + Date.now().toString(36) + "_" + crypto.randomBytes(16).toString("hex");
   const now = Date.now();
 
   const room = {
@@ -3618,6 +3632,10 @@ app.get("/api/games/rooms/:roomId", requireLogin, async (req, res) => {
   const room = await loadRoom(roomId);
   if (!room) {
     return res.status(404).json({ error: "ルームが見つかりません。" });
+  }
+  const isParticipant = room.hostUid === req.user.uid || (room.players || []).some((p) => p && p.uid === req.user.uid);
+  if (!isParticipant) {
+    return res.status(403).json({ error: "この部屋の参加者ではありません。" });
   }
   return res.json({ room });
 });
@@ -3665,8 +3683,8 @@ app.post("/api/games/rooms/:roomId/join", requireLogin, async (req, res) => {
   const maxPlayers = GAME_MAX_PLAYERS[room.gameType] || (gameType === "drawquiz" ? 8 : 4);
 
   if (existingIdx === -1) {
-    if (room.status === "playing") {
-      return res.status(409).json({ error: "この部屋は対戦中です。終わるまで入れません。", inGame: true });
+    if (room.status !== "waiting") {
+      return res.status(409).json({ error: "この部屋はすでに対戦中か終了しています。", inGame: true });
     }
     if (players.length >= maxPlayers) {
       return res.status(400).json({ error: "ルームが満員です。" });
@@ -3693,6 +3711,10 @@ app.post("/api/games/rooms/:roomId/ready", requireLogin, async (req, res) => {
   const myUid = req.user.uid;
   const room = await loadRoom(roomId);
   if (!room) return res.status(404).json({ error: "ルームが見つかりません。" });
+  if (!(room.players || []).some((p) => p && p.uid === myUid)) {
+    return res.status(403).json({ error: "この部屋の参加者ではありません。" });
+  }
+  if (room.status !== "waiting") return res.status(409).json({ error: "準備を変更できるのは待機中だけです。" });
   room.ready = room.ready || {};
   room.ready[myUid] = req.body && req.body.ready !== false;
   room.updatedAt = Date.now();
@@ -3709,6 +3731,7 @@ app.post("/api/games/rooms/:roomId/start", requireLogin, async (req, res) => {
   if (room.hostUid !== myUid) {
     return res.status(403).json({ error: "開始できるのは部屋を作った人だけです。" });
   }
+  if (room.status !== "waiting") return res.status(409).json({ error: "待機中の部屋だけ開始できます。" });
   if ((room.players || []).length < 2) {
     return res.status(400).json({ error: "まだ1人です。友達を招待してから開始してね。" });
   }
@@ -3729,11 +3752,14 @@ app.post("/api/games/rooms/:roomId/leave", requireLogin, async (req, res) => {
   const myUid = req.user.uid;
   const room = await loadRoom(roomId);
   if (!room) return res.json({ ok: true, deleted: true });
+  if (!(room.players || []).some((p) => p && p.uid === myUid)) {
+    return res.status(403).json({ error: "この部屋の参加者ではありません。" });
+  }
   room.players = (room.players || []).filter((p) => p.uid !== myUid);
   if (room.ready) delete room.ready[myUid];
   if (room.players.length === 0) {
     memoryGameRooms.delete(roomId);
-    if (db) dbWrite("games.delete", () => db.collection("game_rooms").doc(roomId).delete()).catch(() => {});
+    if (db) await dbWrite("games.delete", () => db.collection("game_rooms").doc(roomId).delete());
     return res.json({ ok: true, deleted: true });
   }
   if (room.hostUid === myUid) {
@@ -3754,6 +3780,7 @@ app.post("/api/games/rooms/:roomId/rematch", requireLogin, async (req, res) => {
   if (room.hostUid !== myUid) {
     return res.status(403).json({ error: "再戦を始められるのは部屋を作った人だけです。" });
   }
+  if (room.status !== "finished") return res.status(409).json({ error: "終了したゲームだけ再戦できます。" });
   room.status = "waiting";
   room.state = {};
   room.round = (room.round || 1) + 1;
@@ -3787,7 +3814,15 @@ app.post("/api/games/rooms/:roomId/update", requireLogin, async (req, res) => {
       updatedAt: Date.now()
     };
   }
-  if (req.body.status) room.status = req.body.status;
+  if (req.body.status !== undefined) {
+    if (req.body.status !== "playing") {
+      return res.status(400).json({ error: "このAPIで指定できる状態は開始のみです。" });
+    }
+    if (room.status !== "waiting") return res.status(409).json({ error: "待機中の部屋だけ開始できます。" });
+    if (room.hostUid !== myUid) return res.status(403).json({ error: "開始できるのは部屋を作った人だけです。" });
+    if ((room.players || []).length < 2) return res.status(400).json({ error: "開始には2人以上が必要です。" });
+    room.status = "playing";
+  }
   room.updatedAt = Date.now();
   await saveRoom(roomId, room);
   return res.json({ ok: true, room });
@@ -3796,11 +3831,12 @@ app.post("/api/games/rooms/:roomId/update", requireLogin, async (req, res) => {
 app.delete("/api/games/rooms/:roomId", requireLogin, async (req, res) => {
   const roomId = req.params.roomId;
   const room = await loadRoom(roomId);
-  if (room && room.hostUid && room.hostUid !== req.user.uid) {
+  if (!room) return res.status(404).json({ error: "ルームが見つかりません。" });
+  if (room.hostUid !== req.user.uid) {
     return res.status(403).json({ error: "削除できるのは部屋を作った人だけです。" });
   }
+  if (db) await dbWrite("games.delete", () => db.collection("game_rooms").doc(roomId).delete());
   memoryGameRooms.delete(roomId);
-  if (db) dbWrite("games.delete", () => db.collection("game_rooms").doc(roomId).delete()).catch(() => {});
   return res.json({ ok: true });
 });
 
