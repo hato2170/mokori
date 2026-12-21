@@ -9880,5 +9880,14 @@ function warmProxyCache() {
     warmTimer = setInterval(run, 6 * 60 * 60 * 1000);
     if (warmTimer.unref) warmTimer.unref();
   }
-}
+}app.use("/api/games/uno", (req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
+  res.setHeader("Access-Control-Max-Age", "600");
+  res.setHeader("Cache-Control", "no-store");
+  if (req.method === "OPTIONS") return res.status(204).end();
+  next();
+});
+
 require("./lib/uno-online").registerUnoRoutes(app, { admin, requireLogin });
