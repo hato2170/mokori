@@ -9880,7 +9880,8 @@ function warmProxyCache() {
     warmTimer = setInterval(run, 6 * 60 * 60 * 1000);
     if (warmTimer.unref) warmTimer.unref();
   }
-}app.use("/api/games/uno", (req, res, next) => {
+}
+app.use("/api/games/uno", (req, res, next) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type");
