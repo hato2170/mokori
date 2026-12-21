@@ -9881,3 +9881,4 @@ function warmProxyCache() {
     if (warmTimer.unref) warmTimer.unref();
   }
 }
+require("./lib/uno-online").registerUnoRoutes(app, { admin, requireLogin });
