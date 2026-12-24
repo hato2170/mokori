@@ -1398,10 +1398,12 @@ app.options("/api/health", (req, res) => { allowStatusCors(req, res); res.status
 //   ブラウザから直接読めないサイト（CORS非対応のStatic Siteなど）を、
 //   サーバー側から取得して状態と応答時間だけ返す。社内の既知ホストだけ許可。
 const PROBE_ALLOWED_HOSTS = [
-  "mokori01.onrender.com", "mokori02.onrender.com", "myyajuu01.onrender.com", "usa-1192.onrender.com",
+  "mokori.onrender.com", "mokori02.onrender.com", "mokori-media.onrender.com",
+  "myyajuu.onrender.com", "myyajuu-media.onrender.com",
+  "japan-1192.onrender.com", "china-1192-0rnf.onrender.com",
   "filterexit.onrender.com", "myyajuu-ai-worker.harumei-260329.workers.dev",
   "radiation-quiz.onrender.com", "radiation-quiz.pages.dev",
-  "future-kitasato-ai-gemini.onrender.com", "mokori.onrender.com"
+  "future-kitasato-ai-gemini.onrender.com"
 ];
 
 app.get("/api/probe", async (req, res) => {
