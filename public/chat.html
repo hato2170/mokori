@@ -1147,6 +1147,7 @@
       <a href="./mail.html" style="display:inline-flex; align-items:center; gap:5px; background:#e0f2fe; color:#0369a1; text-decoration:none; padding:6px 12px; border-radius:14px; font-size:12px; font-weight:700; white-space:nowrap; border:1px solid #bae6fd; box-shadow:0 1px 2px rgba(0,0,0,0.03);">📬 捨てメアド</a>
       <a href="/status.html" title="システム稼働状況" style="display:inline-flex; align-items:center; gap:5px; background:#ecfeff; color:#155e75; text-decoration:none; padding:6px 12px; border-radius:14px; font-size:12px; font-weight:700; white-space:nowrap; border:1px solid #a5f3fc; box-shadow:0 1px 2px rgba(0,0,0,0.03);">🛰 状況</a>
       <a href="https://filterexit.onrender.com/" target="_blank" rel="noopener" title="予備ミラー（学習ノート連携）" style="display:inline-flex; align-items:center; gap:5px; background:#f5f3ff; color:#5b21b6; text-decoration:none; padding:6px 12px; border-radius:14px; font-size:12px; font-weight:700; white-space:nowrap; border:1px solid #ddd6fe; box-shadow:0 1px 2px rgba(0,0,0,0.03);">📚 学習ノート(予備)</a>
+      <a id="adminPanelLink" class="hidden" href="https://mokori-admin-h35s.onrender.com" target="_blank" rel="noopener" title="管理画面（mokori-admin-h35s.onrender.com・別タブ）" style="display:inline-flex; align-items:center; gap:5px; background:#fef3c7; color:#92400e; text-decoration:none; padding:6px 12px; border-radius:14px; font-size:12px; font-weight:700; white-space:nowrap; border:1px solid #fde68a; box-shadow:0 1px 2px rgba(0,0,0,0.03);">👑 管理画面</a>
     </div>
 
     <!-- タブ切り替え: トーク / 友達 -->
@@ -2350,6 +2351,8 @@
       if (me && me.user && me.user.isAdmin) {
         const b = document.getElementById("adminBtn");
         if (b) b.classList.remove("hidden");
+        const ap = document.getElementById("adminPanelLink");
+        if (ap) ap.classList.remove("hidden");
       }
     } catch (_) {}
   });
